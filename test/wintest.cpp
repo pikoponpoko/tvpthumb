@@ -3,6 +3,7 @@
 //   tvpthumb_test shell FILE.tvpp OUT.png [大きさ]        登録済みのシェル（エクスプローラーと同じ道）でサムネイルを取る
 //   tvpthumb_test preview DLL FILE.tvpp OUT.png [幅 高さ]  プレビューの窓を作って描かれた絵を撮る
 //   tvpthumb_test refresh フォルダー [大きさ,…]            フォルダーの .tvpp のサムネイルを作り直してシェルのキャッシュに入れ直す（.tvpp には触らない）
+//   tvpthumb_test menu DLL VERB FILE…                     右クリックの「ラベル」を呼ぶ（VERB は red … gray、none で外す、list でメニューの中身）
 #include <windows.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -100,13 +101,10 @@ static int direct(const wchar_t* dll, const wchar_t* file, const wchar_t* out, i
     IThumbnailProvider* tp = nullptr;
     HRESULT hr = create_from_dll(dll, CLSID_TvppThumb, IID_Tp_ThumbnailProvider, (void**)&tp);
     if (FAILED(hr)) { printf("create %08lx\n", hr); return 1; }
-    IInitializeWithStream* iws = nullptr;
-    hr = tp->QueryInterface(IID_Tp_InitializeWithStream, (void**)&iws);
-    if (FAILED(hr)) { printf("QI stream %08lx\n", hr); return 1; }
-    IStream* s = nullptr;
-    hr = SHCreateStreamOnFileEx(file, STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &s);
-    if (FAILED(hr)) { printf("stream %08lx\n", hr); return 1; }
-    hr = iws->Initialize(s, STGM_READ);
+    IInitializeWithFile* iwf = nullptr;
+    hr = tp->QueryInterface(IID_Tp_InitializeWithFile, (void**)&iwf);
+    if (FAILED(hr)) { printf("QI file %08lx\n", hr); return 1; }
+    hr = iwf->Initialize(file, STGM_READ);
     if (FAILED(hr)) { printf("Initialize %08lx\n", hr); return 1; }
     DWORD t0 = GetTickCount();
     HBITMAP bmp = nullptr;
@@ -116,10 +114,83 @@ static int direct(const wchar_t* dll, const wchar_t* file, const wchar_t* out, i
     if (FAILED(hr)) return 1;
     bool ok = save_png(bmp, out, at == WTSAT_ARGB);
     DeleteObject(bmp);
-    s->Release();
-    iws->Release();
+    iwf->Release();
     tp->Release();
     return ok ? 0 : 1;
+}
+
+static std::string u8(const std::wstring& w);
+
+static int menu(const wchar_t* dll, const wchar_t* verb, wchar_t** files, int n) {
+    static const CLSID CLSID_LabelMenu = {0x76923fd5, 0x51fd, 0x4eff, {0x80, 0x7b, 0x47, 0x3e, 0xdb, 0x6d, 0x59, 0x36}};
+    static const IID IID_ShellExtInit = {0x000214e8, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+    static const IID IID_ContextMenu = {0x000214e4, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+    // CF_HDROP を自分で組む
+    size_t chars = 1;
+    std::vector<std::wstring> full;
+    for (int i = 0; i < n; i++) {
+        wchar_t buf[MAX_PATH * 2];
+        GetFullPathNameW(files[i], MAX_PATH * 2, buf, nullptr);
+        full.push_back(buf);
+        chars += full.back().size() + 1;
+    }
+    HGLOBAL g = GlobalAlloc(GHND, sizeof(DROPFILES) + chars * sizeof(wchar_t));
+    DROPFILES* df = (DROPFILES*)GlobalLock(g);
+    df->pFiles = sizeof(DROPFILES);
+    df->fWide = TRUE;
+    wchar_t* p = (wchar_t*)(df + 1);
+    for (auto& f : full) { memcpy(p, f.c_str(), (f.size() + 1) * sizeof(wchar_t)); p += f.size() + 1; }
+    *p = 0;
+    GlobalUnlock(g);
+    IDataObject* data = nullptr;
+    HRESULT hr = SHCreateDataObject(nullptr, 0, nullptr, nullptr, IID_IDataObject, (void**)&data);
+    if (FAILED(hr)) { printf("dataobject %08lx\n", hr); return 1; }
+    FORMATETC fe = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM sm = {};
+    sm.tymed = TYMED_HGLOBAL;
+    sm.hGlobal = g;
+    hr = data->SetData(&fe, &sm, TRUE);
+    if (FAILED(hr)) { printf("SetData %08lx\n", hr); return 1; }
+    IShellExtInit* init = nullptr;
+    hr = create_from_dll(dll, CLSID_LabelMenu, IID_ShellExtInit, (void**)&init);
+    if (FAILED(hr)) { printf("create %08lx\n", hr); return 1; }
+    hr = init->Initialize(nullptr, data, nullptr);
+    printf("Initialize %08lx\n", hr);
+    if (FAILED(hr)) return 1;
+    IContextMenu* cm = nullptr;
+    init->QueryInterface(IID_ContextMenu, (void**)&cm);
+    HMENU m = CreatePopupMenu();
+    hr = cm->QueryContextMenu(m, 0, 100, 0x7fff, CMF_NORMAL);
+    printf("QueryContextMenu %08lx (%d ids)\n", hr, (int)HRESULT_CODE(hr));
+    if (std::wstring(verb) == L"list") {
+        int top = GetMenuItemCount(m);
+        for (int i = 0; i < top; i++) {
+            wchar_t t[128] = {};
+            GetMenuStringW(m, i, t, 128, MF_BYPOSITION);
+            printf("%s\n", u8(t).c_str());
+            HMENU sub = GetSubMenu(m, i);
+            for (int j = 0; sub && j < GetMenuItemCount(sub); j++) {
+                wchar_t s2[128] = {};
+                GetMenuStringW(sub, j, s2, 128, MF_BYPOSITION);
+                UINT st = GetMenuState(sub, j, MF_BYPOSITION);
+                printf("  %u %s%s\n", GetMenuItemID(sub, j), u8(s2).c_str(), (st & MF_CHECKED) ? " [x]" : "");
+            }
+        }
+    } else {
+        std::string v = "tvplabel." + u8(verb);
+        CMINVOKECOMMANDINFO ici = {};
+        ici.cbSize = sizeof(ici);
+        ici.lpVerb = v.c_str();
+        ici.nShow = SW_SHOWNORMAL;
+        hr = cm->InvokeCommand(&ici);
+        printf("InvokeCommand %s %08lx\n", v.c_str(), hr);
+        Sleep(1500);   // 後ろで回るキャッシュの作り直しを待つ
+    }
+    DestroyMenu(m);
+    cm->Release();
+    init->Release();
+    data->Release();
+    return SUCCEEDED(hr) ? 0 : 1;
 }
 
 static int shell(const wchar_t* file, const wchar_t* out, int size) {
@@ -252,8 +323,9 @@ int wmain(int argc, wchar_t** argv) {
     if (mode == L"direct" && argc >= 5) rc = direct(argv[2], argv[3], argv[4], argc > 5 ? _wtoi(argv[5]) : 256);
     else if (mode == L"shell" && argc >= 4) rc = shell(argv[2], argv[3], argc > 4 ? _wtoi(argv[4]) : 256);
     else if (mode == L"preview" && argc >= 5) rc = preview(argv[2], argv[3], argv[4], argc > 5 ? _wtoi(argv[5]) : 800, argc > 6 ? _wtoi(argv[6]) : 600);
+    else if (mode == L"menu" && argc >= 5) rc = menu(argv[2], argv[3], argv + 4, argc - 4);
     else if (mode == L"refresh" && argc >= 3) rc = refresh(argv[2], argc > 3 ? argv[3] : L"96,256");
-    else printf("usage: direct DLL FILE OUT [size] | shell FILE OUT [size] | preview DLL FILE OUT [w h] | refresh DIR [sizes]\n");
+    else printf("usage: direct DLL FILE OUT [size] | shell FILE OUT [size] | preview DLL FILE OUT [w h] | refresh DIR [sizes] | menu DLL VERB FILE...\n");
     CoUninitialize();
     return rc;
 }

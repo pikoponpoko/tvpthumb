@@ -3,7 +3,7 @@ setlocal
 rem TVPthumb: thumbnails and the preview pane for TVPaint .tvpp files (Explorer, XYplorer). Per user, no admin.
 rem   install.bat      install or update (older versions are unregistered and removed)
 rem   install.bat /u   uninstall
-set "VER=1.0.2"
+set "VER=1.1.0"
 set "SRC=%~dp0"
 set "BASE=%LOCALAPPDATA%\tvpthumb"
 set "DST=%BASE%\%VER%"
