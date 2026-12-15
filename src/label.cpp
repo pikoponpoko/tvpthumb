@@ -244,7 +244,8 @@ HBITMAP add_frame(HBITMAP inner, int id, int t) {
     uint8_t px[4] = {GetBValue(c), GetGValue(c), GetRValue(c), 255};
     uint8_t* dst = (uint8_t*)bits;
     const uint8_t* src = (const uint8_t*)ds.dsBm.bmBits;
-    bool topdown = ds.dsBmih.biHeight < 0;
+    // 入りも出も上から下の DIB（render_sheet は biHeight < 0 で作る）。GetObject の dsBmih.biHeight は
+    // 上から下でも正の値を返すので、それで向きを決めない（12-15 GGear で上下が逆になった）
     for (int y = 0; y < H; y++) {
         uint8_t* row = dst + (size_t)y * W * 4;
         if (y < t || y >= H - t) {
@@ -256,7 +257,7 @@ HBITMAP add_frame(HBITMAP inner, int id, int t) {
             memcpy(row + (W - 1 - x) * 4, px, 4);
         }
         int sy = y - t;
-        memcpy(row + t * 4, src + (size_t)(topdown ? sy : h - 1 - sy) * ds.dsBm.bmWidthBytes, (size_t)w * 4);
+        memcpy(row + t * 4, src + (size_t)sy * ds.dsBm.bmWidthBytes, (size_t)w * 4);
     }
     DeleteObject(inner);
     return out;
