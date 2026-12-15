@@ -1,9 +1,9 @@
 @echo off
 setlocal
-rem tvpthumb: thumbnails and the preview pane for TVPaint .tvpp files (Explorer, XYplorer). Per user, no admin.
+rem TVPthumb: thumbnails and the preview pane for TVPaint .tvpp files (Explorer, XYplorer). Per user, no admin.
 rem   install.bat      install or update (older versions are unregistered and removed)
 rem   install.bat /u   uninstall
-set "VER=1.0.1"
+set "VER=1.0.2"
 set "SRC=%~dp0"
 set "BASE=%LOCALAPPDATA%\tvpthumb"
 set "DST=%BASE%\%VER%"
@@ -31,7 +31,7 @@ if errorlevel 1 goto regfail
 "%R64%" /s "%DST%\tvpthumb_x64.dll"
 if errorlevel 1 goto regfail
 call :others :remove
-echo tvpthumb %VER% installed: "%DST%"
+echo TVPthumb %VER% installed: "%DST%"
 goto done
 
 :missing
@@ -53,7 +53,7 @@ call :others :unreg
 cd /d "%TEMP%"
 rd /s /q "%BASE%" 2>nul
 if exist "%BASE%" echo Unregistered. Files still in use stay in "%BASE%".
-if not exist "%BASE%" echo tvpthumb uninstalled.
+if not exist "%BASE%" echo TVPthumb uninstalled.
 goto done
 
 :done
