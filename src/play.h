@@ -3,6 +3,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -56,6 +57,16 @@ public:
     void play_from(int g);
     // スレッドを止める（デストラクタでも止まる）
     void stop();
+    // 読みを窓のスレッドに頼む読み元のとき: get・stop を呼んだスレッドが、ほかのスレッドを待つあいだに f を呼ぶ（頼まれた読みをする）。
+    // 読み元はほかのスレッドから頼まれたら kick() を呼ぶ。set_size の前に
+    void set_service(std::function<void()> f) { service_ = std::move(f); }
+    void kick() {
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            kicks_++;
+        }
+        done_cv_.notify_all();
+    }
 
 private:
     struct LockedSource;
@@ -77,6 +88,7 @@ private:
     };
 
     void worker();
+    template <class Pred> void wait_serving(std::unique_lock<std::mutex>& lk, Pred done);   // done() まで待つ（service_ を呼びながら）
     int pick_locked();                          // 次に描く Unique（無ければ -1）
     int distance_locked(const Unique& u) const; // 再生位置から次に見せるまでのコマ数
     bool make_room_locked(size_t need, int dist);
@@ -98,6 +110,9 @@ private:
     std::condition_variable cv_, done_cv_;
     std::vector<std::thread> threads_;
     bool quit_ = false;
+    int alive_ = 0;             // 動いているスレッドの数
+    uint64_t kicks_ = 0;        // kick() の回数
+    std::function<void()> service_;
     int head_ = 0;
     size_t frame_bytes_ = 0, frame_budget_ = 0;
     uint64_t gen_ = 0;          // set_size のたびに増える（古い絵を捨てる）

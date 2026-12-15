@@ -17,6 +17,8 @@ static const int BAR_H = 4;     // バーの太さ
 static const int BAR_GAP = 6;   // 絵とバーの間
 static const int SEG_GAP = 2;   // カットの区切り
 static const UINT_PTR TIMER_TICK = 1, TIMER_SIZE = 2;
+static const GUID BHID_Stream_ = {0x1cebb3ab, 0x7c10, 0x499a, {0xa4, 0x17, 0x92, 0xca, 0x16, 0xc4, 0xcb, 0x83}};
+static const IID IID_Stream_ = {0x0000000c, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
 void preview_attach(HINSTANCE inst) {
     WNDCLASSW wc = {};
@@ -46,6 +48,8 @@ IFACEMETHODIMP PreviewHandler::QueryInterface(REFIID riid, void** ppv) {
     if (riid == IID_Tp_Unknown || riid == IID_Tp_PreviewHandler) *ppv = static_cast<IPreviewHandler*>(this);
     else if (riid == IID_Tp_PreviewHandlerVisuals) *ppv = static_cast<IPreviewHandlerVisuals*>(this);
     else if (riid == IID_Tp_InitializeWithStream) *ppv = static_cast<IInitializeWithStream*>(this);
+    else if (riid == IID_Tp_InitializeWithFile) *ppv = static_cast<IInitializeWithFile*>(this);
+    else if (riid == IID_Tp_InitializeWithItem) *ppv = static_cast<IInitializeWithItem*>(this);
     else if (riid == IID_Tp_ObjectWithSite) *ppv = static_cast<IObjectWithSite*>(this);
     else if (riid == IID_Tp_OleWindow) *ppv = static_cast<IOleWindow*>(this);
     else return E_NOINTERFACE;
@@ -66,6 +70,41 @@ IFACEMETHODIMP PreviewHandler::Initialize(IStream* s, DWORD) {
     if (!s) return E_INVALIDARG;
     stream_ = s;
     stream_->AddRef();
+    diag_ |= DIAG_INIT_STREAM;
+    return S_OK;
+}
+
+// ファイルの場所で受け取ったときは自分で開く（並べた絵用にストリームも開いておく）
+IFACEMETHODIMP PreviewHandler::Initialize(LPCWSTR path, DWORD) {
+    if (stream_) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
+    if (!path || !*path) return E_INVALIDARG;
+    IStream* s = nullptr;
+    HRESULT hr = SHCreateStreamOnFileEx(path, STGM_READ | STGM_SHARE_DENY_NONE, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &s);
+    if (FAILED(hr)) return hr;
+    stream_ = s;
+    path_ = path;
+    diag_ |= DIAG_INIT_FILE;
+    return S_OK;
+}
+
+IFACEMETHODIMP PreviewHandler::Initialize(IShellItem* item, DWORD mode) {
+    if (stream_) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
+    if (!item) return E_INVALIDARG;
+    PWSTR p = nullptr;
+    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p) {
+        HRESULT hr = Initialize((LPCWSTR)p, mode);
+        CoTaskMemFree(p);
+        if (SUCCEEDED(hr)) {
+            diag_ = (diag_ & ~DIAG_INIT_FILE) | DIAG_INIT_ITEM;
+            return hr;
+        }
+    }
+    // ファイルの場所が無い（zip の中など）ときはストリームで
+    IStream* s = nullptr;
+    HRESULT hr = item->BindToHandler(nullptr, BHID_Stream_, IID_Stream_, (void**)&s);
+    if (FAILED(hr)) return hr;
+    stream_ = s;
+    diag_ |= DIAG_INIT_ITEM;
     return S_OK;
 }
 
@@ -143,6 +182,7 @@ IFACEMETHODIMP PreviewHandler::DoPreview() {
 }
 
 IFACEMETHODIMP PreviewHandler::Unload() {
+    if (pump_) pump_->close();   // 窓を閉じると頼まれた読みができなくなるので、先に待っている読みを失敗させる
     if (hwnd_) {
         KillTimer(hwnd_, TIMER_TICK);
         KillTimer(hwnd_, TIMER_SIZE);
@@ -151,6 +191,9 @@ IFACEMETHODIMP PreviewHandler::Unload() {
     }
     frame_.reset();
     player_.reset();   // スレッドを止めてから
+    pump_ = nullptr;
+    path_.clear();
+    diag_ = 0;
     if (sheet_) {
         DeleteObject(sheet_);
         sheet_ = nullptr;
@@ -186,37 +229,87 @@ IFACEMETHODIMP PreviewHandler::TranslateAccelerator(MSG* pmsg) {
 
 // ---------------------------------------------------------------- 再生
 bool PreviewHandler::StartPlayer() {
-    // ファイルの場所が分かれば自分で開く（スレッドから同時に読める）。
-    // 分からなければ IStream を読む専用のスレッドで読む。どちらもできなければ false（並べた絵を出す）
-    std::unique_ptr<tvpp::Source> src;
-    STATSTG st = {};
-    if (SUCCEEDED(stream_->Stat(&st, STATFLAG_DEFAULT))) {
-        const wchar_t* n = st.pwcsName;
-        bool full = n && ((n[0] && n[1] == L':' && (n[2] == L'\\' || n[2] == L'/')) || (n[0] == L'\\' && n[1] == L'\\'));   // ファイル名だけのこともある
-        if (full) {
-            std::unique_ptr<FileSource> fs(new FileSource());
-            if (fs->open(n) && fs->size() == st.cbSize.QuadPart) {
-                src = std::move(fs);
-                kind_ = 1;
+    // 読み方を順に試す。どれもできなければ false（並べた絵を出す）
+    auto make = [](std::unique_ptr<tvpp::Source> src) {
+        std::unique_ptr<tvpp::Player> p(new tvpp::Player(std::move(src), false));
+        std::string err;
+        if (!p->open(&err)) p.reset();
+        return p;
+    };
+    std::unique_ptr<tvpp::Player> p;
+    // 1. ファイルの場所が分かれば自分で開く（スレッドから同時に読める）
+    std::wstring path = path_;
+    bool check = false;
+    uint64_t want = 0;
+    if (path.empty()) {
+        STATSTG st = {};
+        if (SUCCEEDED(stream_->Stat(&st, STATFLAG_DEFAULT))) {
+            diag_ |= DIAG_STAT;
+            const wchar_t* n = st.pwcsName;   // ファイル名だけのこともある
+            if (n && *n) diag_ |= DIAG_STAT_NAME;
+            if (n && ((n[0] && n[1] == L':' && (n[2] == L'\\' || n[2] == L'/')) || (n[0] == L'\\' && n[1] == L'\\'))) {
+                diag_ |= DIAG_STAT_FULL;
+                path = n;
+                check = true;
+                want = st.cbSize.QuadPart;
+            }
+            if (st.pwcsName) CoTaskMemFree(st.pwcsName);
+        }
+    }
+    if (!path.empty()) {
+        std::unique_ptr<FileSource> fs(new FileSource());
+        if (fs->open(path.c_str())) {
+            diag_ |= DIAG_FILE_OPEN;
+            if (!check || fs->size() == want) {
+                diag_ |= DIAG_FILE_SIZE;
+                p = make(std::move(fs));
+                if (p) kind_ = 1;
+                else diag_ |= DIAG_FILE_PLAYER;
             }
         }
-        if (st.pwcsName) CoTaskMemFree(st.pwcsName);
     }
-    if (!src && ComStreamSource::usable(stream_)) {
-        std::unique_ptr<ComStreamSource> cs(new ComStreamSource());
-        if (cs->start(stream_)) {
-            src = std::move(cs);
-            kind_ = 2;
+    // 2. ほかのスレッドへ渡せる IStream（プロキシ・Free-Threaded）は読む専用のスレッドで
+    if (!p) {
+        int how = 0;
+        bool ok = ComStreamSource::usable(stream_, &how);
+        if (how & ComStreamSource::USE_PROXY) diag_ |= DIAG_PROXY;
+        if (how & ComStreamSource::USE_FTM) diag_ |= DIAG_FTM;
+        if (how & ComStreamSource::USE_MARSHAL) diag_ |= DIAG_MARSHAL;
+        if (ok) {
+            std::unique_ptr<ComStreamSource> cs(new ComStreamSource());
+            if (cs->start(stream_)) {
+                diag_ |= DIAG_READER;
+                p = make(std::move(cs));
+                if (p) kind_ = 2;
+                else diag_ |= DIAG_READER_PLAYER;
+            }
         }
     }
-    if (!src) return false;
-    std::unique_ptr<tvpp::Player> p(new tvpp::Player(std::move(src), false));
-    std::string err;
-    if (!p->open(&err)) return false;
+    // 3. それ以外は窓のスレッドで読む（ほかのスレッドは読みを頼んで待つ）
+    PumpSource* pump = nullptr;
+    if (!p) {
+        std::unique_ptr<PumpSource> ps(new PumpSource(stream_, hwnd_, WM_TVPTHUMB_READ));
+        if (ps->init()) {
+            diag_ |= DIAG_PUMP;
+            PumpSource* raw = ps.get();
+            p = make(std::move(ps));
+            if (p) {
+                kind_ = 3;
+                pump = raw;
+                tvpp::Player* pl = p.get();
+                p->set_service([raw] { raw->service(); });
+                raw->on_request = [pl] { pl->kick(); };
+            } else {
+                diag_ |= DIAG_PUMP_PLAYER;
+            }
+        }
+    }
+    if (!p) return false;
     // プレビューウィンドウは軽めに持つ
     bool big = sizeof(void*) == 8;
     p->set_budget(big ? (size_t)384 << 20 : (size_t)96 << 20, big ? (size_t)128 << 20 : (size_t)48 << 20);
     player_ = std::move(p);
+    pump_ = pump;
     Layout();
     SizePlayer();
     frame_ = player_->get(0, true);
@@ -242,6 +335,7 @@ void PreviewHandler::SizePlayer() {
 
 void PreviewHandler::Tick() {
     if (!player_) return;
+    if (pump_) pump_->on_tick();
     int n = player_->count();
     if (want_ < 0 && playing_ && !seeking_) {
         LARGE_INTEGER now;
@@ -496,6 +590,11 @@ LRESULT PreviewHandler::Message(UINT m, WPARAM wp, LPARAM lp) {
         }
         case WM_TVPTHUMB_STATE:   // 動作確認用（test/wintest.cpp）
             return player_ ? (LRESULT)(cur_ | (playing_ ? 0x40000000 : 0) | (kind_ << 28)) : -1;
+        case WM_TVPTHUMB_DIAG:
+            return diag_;
+        case WM_TVPTHUMB_READ:
+            if (pump_) pump_->on_message();
+            return 0;
         case WM_GETDLGCODE:
             return DLGC_WANTARROWS | DLGC_WANTCHARS;
     }

@@ -2,6 +2,7 @@
 #include "play.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -119,12 +120,31 @@ double Player::aspect() const {
     return r.h > 0 ? r.w / r.h : 16.0 / 9.0;
 }
 
+// done() になるまで待つ。service_ があれば、待つあいだにほかのスレッドから頼まれた読みをする
+template <class Pred>
+void Player::wait_serving(std::unique_lock<std::mutex>& lk, Pred done) {
+    while (!done()) {
+        if (!service_) {
+            done_cv_.wait(lk);
+            continue;
+        }
+        uint64_t k = kicks_;
+        lk.unlock();
+        service_();
+        lk.lock();
+        if (done()) break;
+        if (kicks_ != k) continue;   // 読みをしているあいだに頼まれた
+        done_cv_.wait_for(lk, std::chrono::milliseconds(100));
+    }
+}
+
 void Player::stop() {
     {
-        std::lock_guard<std::mutex> g(mu_);
+        std::unique_lock<std::mutex> lk(mu_);
         quit_ = true;
+        cv_.notify_all();
+        wait_serving(lk, [this] { return alive_ == 0; });
     }
-    cv_.notify_all();
     done_cv_.notify_all();
     for (auto& t : threads_) t.join();
     threads_.clear();
@@ -220,6 +240,7 @@ int Player::pick_locked() {
 
 void Player::worker() {
     std::unique_lock<std::mutex> lk(mu_);
+    alive_++;
     while (!quit_) {
         int u = pick_locked();
         if (u < 0) {
@@ -243,6 +264,8 @@ void Player::worker() {
         }
         done_cv_.notify_all();
     }
+    alive_--;
+    done_cv_.notify_all();
 }
 
 std::shared_ptr<const Frame> Player::get(int g, bool wait) {
@@ -250,7 +273,7 @@ std::shared_ptr<const Frame> Player::get(int g, bool wait) {
     if (g < 0 || g >= count()) return nullptr;
     int u = seq_[g];
     if (uniq_[u].img || !wait) return uniq_[u].img;
-    while (uniq_[u].busy && !uniq_[u].img && !quit_) done_cv_.wait(lk);
+    wait_serving(lk, [&] { return !uniq_[u].busy || uniq_[u].img || quit_; });
     if (uniq_[u].img) return uniq_[u].img;
     // 自分で描く
     uniq_[u].busy = true;

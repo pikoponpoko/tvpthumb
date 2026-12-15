@@ -1,6 +1,7 @@
 ﻿# TVPthumb の動作確認（Windows）。.tvpp には書き込まない。結果は <Work>\check_log.txt
 #   powershell -NoProfile -ExecutionPolicy Bypass -File check.ps1 -Tvpp <.tvpp> [-Work <フォルダー>] [-Install] [-QuickLook]
-#   -Install    zip の install.bat でインストールし、prevhost.exe（エクスプローラーと同じ道）で再生を試す
+#   -Install    zip の install.bat でインストールし、prevhost.exe を終了してから、prevhost.exe（エクスプローラーと同じ道）での再生と、
+#               エクスプローラーのプレビューウィンドウ（.tvpp を選んだ窓を開いて読む。プレビューウィンドウが閉じていれば確認できない）を試す
 #   -QuickLook  QuickLook があればプラグインを入れて QuickLook を再起動し、.tvpp を開いて 2 回撮る
 param(
     [Parameter(Mandatory = $true)][string]$Tvpp,
@@ -47,13 +48,21 @@ function Step([string]$name, [string]$exe, [string[]]$a) {
     $results.Add(('{0,-24} {1}' -f $name, $(if ($rc -eq 0) { 'OK' } else { "NG (exit $rc)" })))
 }
 
-# 1. DLL を直接読む（登録しない）
-Step 'x64 play (file)' $t64 @('play', "$dir\tvpthumb_x64.dll", $Tvpp, "$shots\x64", '960', '600')
-Step 'x64 play (proxy)' $t64 @('play', "$dir\tvpthumb_x64.dll", $Tvpp, "$shots\x64p", '960', '600', 'proxy')
-Step 'x64 cycle' $t64 @('cycle', "$dir\tvpthumb_x64.dll", $Tvpp, '20')
+foreach ($f in "$dir\tvpthumb_x64.dll", "$dir\tvpthumb_x86.dll", $t64, $t86) {
+    "$((Get-FileHash -LiteralPath $f).Hash.Substring(0, 16).ToLower())  $f" | Add-Content -Encoding UTF8 $log
+}
+'' | Add-Content -Encoding UTF8 $log
+
+# 1. DLL を直接読む（登録しない）。file: SHCreateStreamOnFileEx、local: 同じスレッドのストリーム、path・item: パスを渡す、proxy: 別のスレッドから
+foreach ($how in 'file', 'local', 'path', 'item', 'proxy') {
+    Step "x64 play ($how)" $t64 @('play', "$dir\tvpthumb_x64.dll", $Tvpp, "$shots\x64_$how", '960', '600', $how)
+}
+Step 'x64 cycle' $t64 @('cycle', "$dir\tvpthumb_x64.dll", $Tvpp, '30')
 Step 'x64 capi' $t64 @('capi', "$dir\tvpthumb_x64.dll", $Tvpp, "$Work\capi.raw", '320', '180')
 Remove-Item -LiteralPath "$Work\capi.raw" -ErrorAction SilentlyContinue
-Step 'x86 play (file)' $t86 @('play', "$dir\tvpthumb_x86.dll", $Tvpp, "$shots\x86", '960', '600')
+foreach ($how in 'file', 'local') {
+    Step "x86 play ($how)" $t86 @('play', "$dir\tvpthumb_x86.dll", $Tvpp, "$shots\x86_$how", '960', '600', $how)
+}
 
 # 2. インストールして prevhost.exe で
 if ($Install) {
@@ -62,9 +71,32 @@ if ($Install) {
     $rc = $LASTEXITCODE
     $out.TrimEnd() | Add-Content -Encoding UTF8 $log
     $results.Add(('{0,-24} {1}' -f 'install.bat', $(if ($rc -eq 0) { 'OK' } else { "NG (exit $rc)" })))
+    $inst = Get-ChildItem -LiteralPath "$env:LOCALAPPDATA\tvpthumb" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring("$env:LOCALAPPDATA\tvpthumb".Length + 1) }
+    "installed: $($inst -join ', ')`r`n" | Add-Content -Encoding UTF8 $log
+    # 前の DLL を読み込んだままの prevhost.exe（プレビューの入れ物）を終了する。エクスプローラーは次に選んだときに起動し直す
+    $ph = @(Get-Process -Name prevhost -ErrorAction SilentlyContinue)
+    "===== prevhost.exe stopped: $($ph.Count)`r`n" | Add-Content -Encoding UTF8 $log
+    $ph | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
     Step 'x64 play (prevhost)' $t64 @('play', '-', $Tvpp, "$shots\host64", '960', '600', 'host')
     Step 'x86 play (prevhost)' $t86 @('play', '-', $Tvpp, "$shots\host86", '960', '600', 'host')
     Step 'thumbnail (shell)' $t64 @('shell', $Tvpp, "$shots\thumb.png", '256')
+
+    # エクスプローラーのプレビューウィンドウ: .tvpp を選んだ窓を開き、出ているプレビューの状態を 2 回読む
+    $sh = New-Object -ComObject Shell.Application
+    $before = @($sh.Windows() | ForEach-Object { try { $_.HWND } catch { } })
+    Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList ('/select,"' + $Tvpp + '"')
+    Start-Sleep -Seconds 10
+    "===== explorer preview pane" | Add-Content -Encoding UTF8 $log
+    $out = & $t64 probe 3 2>&1 | Out-String
+    $rc = $LASTEXITCODE
+    $out.TrimEnd() | Add-Content -Encoding UTF8 $log
+    $playing = ($out -match 'after 3 s\s+frame\s+\d+ playing')
+    $results.Add(('{0,-24} {1}' -f 'explorer preview', $(if ($rc -eq 0 -and $playing) { 'OK (playing)' } elseif ($out -match 'no preview window') { 'CHECK (preview pane closed?)' } else { "NG (exit $rc)" })))
+    foreach ($w in @($sh.Windows())) {
+        try { if ($before -notcontains $w.HWND) { $w.Quit() } } catch { }
+    }
+    '' | Add-Content -Encoding UTF8 $log
 }
 
 # 3. ほかのビューアー
@@ -73,8 +105,10 @@ $qlExe = @("$env:ProgramFiles\QuickLook\QuickLook.exe", "${env:ProgramFiles(x86)
 $qlProc = Get-Process -Name QuickLook -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $qlExe -and $qlProc) { try { $qlExe = $qlProc.Path } catch { } }
 $qlAppx = Get-AppxPackage -Name '*QuickLook*' -ErrorAction SilentlyContinue | Select-Object -First 1
+$qlApp = $null   # Store 版はファイルから起動できないので、スタートメニューの AppID で起動する
+if ($qlAppx) { $qlApp = (Get-StartApps -ErrorAction SilentlyContinue | Where-Object { $_.AppID -like "$($qlAppx.PackageFamilyName)!*" } | Select-Object -First 1).AppID }
 if ($qlExe) { $found += "QuickLook: $qlExe$(if ($qlProc) { ' (running)' })" }
-if ($qlAppx) { $found += "QuickLook (Store): $($qlAppx.InstallLocation)" }
+if ($qlAppx) { $found += "QuickLook (Store): $($qlAppx.InstallLocation) $qlApp" }
 if (Test-Path -LiteralPath "$env:APPDATA\pooi.moe\QuickLook") { $found += "QuickLook data: $env:APPDATA\pooi.moe\QuickLook" }
 $pt = @("$env:LOCALAPPDATA\PowerToys\PowerToys.exe", "$env:ProgramFiles\PowerToys\PowerToys.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if ($pt) { $found += "PowerToys: $pt" }
@@ -84,12 +118,12 @@ if ($seer -or (Get-Process -Name Seer -ErrorAction SilentlyContinue)) { $found +
 
 # 4. QuickLook のプラグイン
 if ($QuickLook) {
-    if (-not $qlExe) {
+    if (-not $qlExe -and -not $qlApp) {
         $results.Add('QuickLook                not installed')
     } else {
         $ql = Get-ChildItem -LiteralPath $dir -Filter '*.qlplugin' | Select-Object -First 1
-        $qlDir = Split-Path -Parent $qlExe
-        $data = if (Test-Path -LiteralPath (Join-Path $qlDir 'portable.lock')) { Join-Path $qlDir 'UserData' } else { "$env:APPDATA\pooi.moe\QuickLook" }
+        $portable = $qlExe -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $qlExe) 'portable.lock'))
+        $data = if ($portable) { Join-Path (Split-Path -Parent $qlExe) 'UserData' } else { "$env:APPDATA\pooi.moe\QuickLook" }
         $dst = "$data\QuickLook.Plugin\QuickLook.Plugin.TvppViewer"
         "===== QuickLook plugin -> $dst" | Add-Content -Encoding UTF8 $log
         Get-Process -Name QuickLook -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -99,10 +133,24 @@ if ($QuickLook) {
         Copy-Item -LiteralPath $ql.FullName -Destination "$Work\plugin.zip" -Force
         Expand-Archive -Force -LiteralPath "$Work\plugin.zip" -DestinationPath $dst
         Remove-Item -LiteralPath "$Work\plugin.zip"
-        Start-Process -FilePath $qlExe
-        Start-Sleep -Seconds 4
-        Start-Process -FilePath $qlExe -ArgumentList ('"' + $Tvpp + '"')
-        Start-Sleep -Seconds 4
+        if ($qlApp -and -not $portable) { Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList "shell:AppsFolder\$qlApp" } else { Start-Process -FilePath $qlExe }
+        Start-Sleep -Seconds 5
+        # 開くのは QuickLook のパイプで頼む（エクスプローラーでスペースを押したときと同じ）
+        function QlSend([string]$msg) {
+            $pipe = 'QuickLook.App.Pipe.' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $pipe, [System.IO.Pipes.PipeDirection]::Out)
+            try {
+                $c.Connect(3000)
+                $w = New-Object System.IO.StreamWriter($c)
+                $w.WriteLine($msg)
+                $w.Flush()
+                $w.Dispose()
+                return $true
+            } catch { return $false } finally { $c.Dispose() }
+        }
+        $sent = QlSend ('QuickLook.App.PipeMessages.Invoke|' + $Tvpp + '|')
+        "QuickLook started ($(if ($qlApp -and -not $portable) { $qlApp } else { $qlExe })), pipe: $sent" | Add-Content -Encoding UTF8 $log
+        Start-Sleep -Seconds 6
         Add-Type -AssemblyName System.Drawing
         Add-Type @'
 using System;
@@ -149,6 +197,7 @@ public static class W {
             "===== QuickLook`r`nwindow $($r.Right - $r.Left)x$($r.Bottom - $r.Top), frames differ: $moving`r`n" | Add-Content -Encoding UTF8 $log
             $results.Add(('{0,-24} {1}' -f 'QuickLook', $(if ($moving) { 'OK (playing)' } else { 'CHECK (same picture twice)' })))
         }
+        QlSend 'QuickLook.App.PipeMessages.Close||' | Out-Null
     }
 }
 

@@ -60,18 +60,23 @@ sh pack.sh .    # 配布用の zip（.qlplugin も作ります）
 - `tvpthumb_test_x64.exe shell <.tvpp> <出力.png> 256` エクスプローラーと同じ経路でサムネイルを PNG に書き出す
 - `tvpthumb_test_x64.exe refresh <フォルダー> 96,256` フォルダー内の .tvpp のサムネイルを作り直し、エクスプローラーのキャッシュを更新する
 - `tvpthumb_test_x64.exe menu <DLL> <red|…|gray|none|list> <.tvpp>…` ラベルのメニューを登録せずに呼び出す
-- `tvpthumb_test_x64.exe play <DLL> <.tvpp> <出力> [幅 高さ] [proxy|host]` プレビューウィンドウで再生・一時停止・コマ送り・シーク・サイズ変更を試す（`proxy` はファイル名だけを返す IStream を別のスレッドから渡す。`host` はインストール済みのハンドラーをエクスプローラーと同じ prevhost.exe で起動し、DLL の指定は使わない）
-- `tvpthumb_test_x64.exe probe [秒]` 表示中のプレビューウィンドウを探し、表示中のコマ・再生中かどうか・読み込み方を表示する
+- `tvpthumb_test_x64.exe play <DLL> <.tvpp> <出力> [幅 高さ] [file|proxy|local|path|item|host]` プレビューウィンドウで再生・一時停止・コマ送り・シーク・サイズ変更を試し、ファイルの読み込み方を表示する
+  - `file`（既定）: `SHCreateStreamOnFileEx` の IStream を渡す
+  - `proxy`: ファイル名だけを返す IStream を別のスレッドから渡す（プロキシ）
+  - `local`: ファイル名だけを返す IStream を同じスレッドで渡す（プレビューウィンドウのスレッドで読む形になる）
+  - `path`・`item`: `IInitializeWithFile`・`IInitializeWithItem` でパスを渡す
+  - `host`: インストール済みのハンドラーをエクスプローラーと同じ prevhost.exe で起動する（DLL の指定は使わず、prevhost.exe が読み込んだ DLL のパスを表示する）
+- `tvpthumb_test_x64.exe probe [秒]` 表示中のプレビューウィンドウを探し、表示中のコマ・再生中かどうか・読み込み方・読み込まれている DLL を表示する
 - `tvpthumb_test_x64.exe capi <DLL> <.tvpp> <出力.raw> <幅> <高さ>` QuickLook のプラグインが使う関数で全コマを書き出す
 - `tvpthumb_test_x64.exe cycle <DLL> <.tvpp> [回数]` プレビューの表示と終了を繰り返す
-- `test/check.ps1 -Tvpp <.tvpp> [-Work <フォルダー>] [-Install] [-QuickLook]` 上の確認を配布用の zip でまとめて実行し、結果を `check_log.txt` に書き出す（`-Install` はインストールして prevhost.exe での再生とサムネイルも、`-QuickLook` は QuickLook のプラグインも確認する）
+- `test/check.ps1 -Tvpp <.tvpp> [-Work <フォルダー>] [-Install] [-QuickLook]` 上の確認を配布用の zip でまとめて実行し、結果を `check_log.txt` に書き出す（`-Install` はインストールして prevhost.exe での再生・エクスプローラーのプレビューウィンドウ・サムネイルも、`-QuickLook` は QuickLook のプラグインも確認する）
 
 ## 登録内容
 
 すべて `HKCU\Software\Classes` に登録します。
 
 - サムネイル: IThumbnailProvider `{9C5606CB-DAF2-4D14-BD87-2A3E2889D9CD}`（ラベルをファイルの場所で引くため IInitializeWithItem で初期化し、`DisableProcessIsolation`=1）
-- プレビュー: IPreviewHandler `{03FD1E89-03A8-4A83-BB1D-51369358DCDA}`
+- プレビュー: IPreviewHandler `{03FD1E89-03A8-4A83-BB1D-51369358DCDA}`（prevhost.exe で動作。パスが分かればファイルを直接読み、分からなければ渡された IStream を、プロキシならそのまま別のスレッドから、それ以外はプレビューウィンドウのスレッドで読む）
 - ラベルのメニュー: IContextMenu `{76923FD5-51FD-4EFF-807B-473EDB6D5936}`（`SystemFileAssociations\.tvpp\ShellEx\ContextMenuHandlers\TVPthumbLabel`）
 - `.tvpp\ShellEx`、`HKCU\Software\Microsoft\Windows\CurrentVersion\PreviewHandlers`
 - `.tvpp` と `SystemFileAssociations\.tvpp` に `Treatment`=0・`TypeOverlay`=""（影とアプリのアイコンを重ねない）
