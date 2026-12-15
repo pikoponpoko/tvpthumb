@@ -195,13 +195,19 @@ bool PreviewHandler::StartPlayer() {
         bool full = n && ((n[0] && n[1] == L':' && (n[2] == L'\\' || n[2] == L'/')) || (n[0] == L'\\' && n[1] == L'\\'));   // ファイル名だけのこともある
         if (full) {
             std::unique_ptr<FileSource> fs(new FileSource());
-            if (fs->open(n) && fs->size() == st.cbSize.QuadPart) src = std::move(fs);
+            if (fs->open(n) && fs->size() == st.cbSize.QuadPart) {
+                src = std::move(fs);
+                kind_ = 1;
+            }
         }
         if (st.pwcsName) CoTaskMemFree(st.pwcsName);
     }
     if (!src && ComStreamSource::usable(stream_)) {
         std::unique_ptr<ComStreamSource> cs(new ComStreamSource());
-        if (cs->start(stream_)) src = std::move(cs);
+        if (cs->start(stream_)) {
+            src = std::move(cs);
+            kind_ = 2;
+        }
     }
     if (!src) return false;
     std::unique_ptr<tvpp::Player> p(new tvpp::Player(std::move(src), false));
@@ -488,8 +494,8 @@ LRESULT PreviewHandler::Message(UINT m, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
-        case WM_TVPTHUMB_STATE:   // 動作確認用（test/wintest.cpp）: 出しているコマ。再生中は 0x40000000 を足す
-            return player_ ? (LRESULT)(cur_ | (playing_ ? 0x40000000 : 0)) : -1;
+        case WM_TVPTHUMB_STATE:   // 動作確認用（test/wintest.cpp）
+            return player_ ? (LRESULT)(cur_ | (playing_ ? 0x40000000 : 0) | (kind_ << 28)) : -1;
         case WM_GETDLGCODE:
             return DLGC_WANTARROWS | DLGC_WANTCHARS;
     }

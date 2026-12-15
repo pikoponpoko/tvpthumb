@@ -18,7 +18,8 @@ extern LONG g_refs;
 // 並べた絵（dll.cpp）。再生できないファイルのときに出す
 HBITMAP render_sheet(IStream* stream, int maxw, int maxh, int* ow, int* oh);
 
-// 動作確認用: プレビューの窓に送ると、出しているコマ（再生中は 0x40000000 を足す）を返す
+// 動作確認用: プレビューの窓に送ると、出しているコマを返す。再生中は 0x40000000 を足し、
+// 読み方を (1 = ファイルを直接、2 = IStream を読む専用のスレッドで) << 28 で足す。再生していなければ -1
 #define WM_TVPTHUMB_STATE (WM_APP + 0x54)
 
 void preview_attach(HINSTANCE inst);   // DllMain から（窓のクラスの登録）
@@ -84,6 +85,7 @@ private:
     bool playing_ = true;
     bool seeking_ = false;
     int wheel_ = 0;                // ホイールの回した量の端数
+    int kind_ = 0;                 // 読み方（WM_TVPTHUMB_STATE）
     LARGE_INTEGER t0_ = {}, freq_ = {};
     int g0_ = 0;
     int boxw_ = 0, boxh_ = 0;      // 絵を置く枠（窓の大きさから）

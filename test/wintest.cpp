@@ -2,8 +2,10 @@
 //   tvpthumb_test direct DLL FILE.tvpp OUT.png [大きさ]   DLL を直接読んでサムネイルを作る
 //   tvpthumb_test shell FILE.tvpp OUT.png [大きさ]        登録済みのシェル（エクスプローラーと同じ道）でサムネイルを取る
 //   tvpthumb_test preview DLL FILE.tvpp OUT.png [幅 高さ]  プレビューの窓を作って描かれた絵を撮る
-//   tvpthumb_test play DLL FILE.tvpp OUT [幅 高さ] [proxy]  プレビューの窓で再生・一時停止・コマ送り・移動・大きさの変更を試す（途中の画面を OUT_n.png に）。
+//   tvpthumb_test play DLL FILE.tvpp OUT [幅 高さ] [proxy|host]  プレビューの窓で再生・一時停止・コマ送り・移動・大きさの変更を試す（途中の画面を OUT_n.png に）。
 //                                                    proxy: ファイル名だけを返す IStream を別のスレッドから渡す（エクスプローラーと同じ形）
+//                                                    host: 登録済みのプレビューを prevhost.exe で動かす（エクスプローラーと同じ道。DLL は使わない）
+//   tvpthumb_test probe [秒]                          いま開いているプレビュー（エクスプローラーなど）を探し、出しているコマを秒の間をあけて 2 回読む
 //   tvpthumb_test capi DLL FILE.tvpp OUT.raw 幅 高さ        QuickLook 用の C の関数で全コマを描き、BGRA を続けて書く
 //   tvpthumb_test cycle DLL FILE.tvpp [回数]                 プレビューを出してすぐ閉じるのを繰り返す（ファイルを次々に選ぶとき。半分は proxy）
 //   tvpthumb_test refresh フォルダー [大きさ,…]            フォルダーの .tvpp のサムネイルを作り直してシェルのキャッシュに入れ直す（.tvpp には触らない）
@@ -373,7 +375,18 @@ static bool snap(HWND host, int w, int h, const std::wstring& path) {
     return ok;
 }
 
-static int play(const wchar_t* dll, const wchar_t* file, const wchar_t* out, int w, int h, bool proxy) {
+static void print_state(const char* what, LRESULT v) {
+    if (v == -1) {
+        printf("%-28s not playing\n", what);
+        return;
+    }
+    int k = (int)((v >> 28) & 3);
+    printf("%-28s frame %4d %s%s\n", what, (int)(v & 0xffffff), (v & 0x40000000) ? "playing" : "paused",
+           k == 1 ? " (file)" : k == 2 ? " (stream)" : "");
+}
+
+static int play(const wchar_t* dll, const wchar_t* file, const wchar_t* out, int w, int h, const std::wstring& how) {
+    bool proxy = how == L"proxy", oop = how == L"host";
     WNDCLASSW wc = {};
     wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(nullptr);
@@ -384,10 +397,12 @@ static int play(const wchar_t* dll, const wchar_t* file, const wchar_t* out, int
     HWND host = CreateWindowExW(0, wc.lpszClassName, L"host", WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, wr.right - wr.left,
                                 wr.bottom - wr.top, nullptr, nullptr, wc.hInstance, nullptr);
     IPreviewHandler* ph = nullptr;
-    HRESULT hr = create_from_dll(dll, CLSID_TvppPreview, IID_Tp_PreviewHandler, (void**)&ph);
+    HRESULT hr = oop ? CoCreateInstance(CLSID_TvppPreview, nullptr, CLSCTX_LOCAL_SERVER, IID_Tp_PreviewHandler, (void**)&ph)
+                     : create_from_dll(dll, CLSID_TvppPreview, IID_Tp_PreviewHandler, (void**)&ph);
     if (FAILED(hr)) { printf("create %08lx\n", hr); return 1; }
     IInitializeWithStream* iws = nullptr;
-    ph->QueryInterface(IID_Tp_InitializeWithStream, (void**)&iws);
+    hr = ph->QueryInterface(IID_Tp_InitializeWithStream, (void**)&iws);
+    if (FAILED(hr)) { printf("QI stream %08lx\n", hr); return 1; }
     StreamThread st;
     IStream* s = nullptr;
     if (proxy) {
@@ -410,10 +425,10 @@ static int play(const wchar_t* dll, const wchar_t* file, const wchar_t* out, int
     HWND child = FindWindowExW(host, nullptr, L"TvppThumbPreview", nullptr);
     if (!child) { printf("no preview window\n"); return 1; }
     auto state = [&](const char* what) {
-        LRESULT v = SendMessageW(child, WM_TVPTHUMB_STATE, 0, 0);
-        int f = (int)(v & 0xffffff);
-        printf("%-28s frame %4d %s\n", what, f, (v & 0x40000000) ? "playing" : "paused");
-        return f;
+        DWORD_PTR v = (DWORD_PTR)-1;
+        if (!SendMessageTimeoutW(child, WM_TVPTHUMB_STATE, 0, 0, SMTO_BLOCK, 5000, &v)) v = (DWORD_PTR)-1;
+        print_state(what, (LRESULT)v);
+        return (LRESULT)v == -1 ? -1 : (int)(v & 0xffffff);
     };
     int fails = 0;
     auto expect = [&](bool ok, const char* what) {
@@ -535,6 +550,50 @@ static int cycle(const wchar_t* dll, const wchar_t* file, int times) {
     return 0;
 }
 
+// いま開いているプレビューの窓（クラス TvppThumbPreview）を、ほかのプロセスのものも含めて探す
+static BOOL CALLBACK find_child(HWND h, LPARAM lp) {
+    wchar_t cls[64];
+    if (GetClassNameW(h, cls, 64) && lstrcmpW(cls, L"TvppThumbPreview") == 0) ((std::vector<HWND>*)lp)->push_back(h);
+    return TRUE;
+}
+
+static BOOL CALLBACK find_top(HWND h, LPARAM lp) {
+    find_child(h, lp);
+    EnumChildWindows(h, find_child, lp);
+    return TRUE;
+}
+
+static int probe(int secs) {
+    std::vector<HWND> found;
+    EnumWindows(find_top, (LPARAM)&found);
+    if (found.empty()) { printf("no preview window\n"); return 1; }
+    int bad = 0;
+    for (HWND h : found) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        wchar_t exe[MAX_PATH] = L"?";
+        HANDLE ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (ph) {
+            DWORD n = MAX_PATH;
+            QueryFullProcessImageNameW(ph, 0, exe, &n);
+            CloseHandle(ph);
+        }
+        RECT rc = {};
+        GetClientRect(h, &rc);
+        printf("window %p  pid %lu  %s  %ldx%ld\n", (void*)h, pid, u8(PathFindFileNameW(exe)).c_str(), rc.right, rc.bottom);
+        DWORD_PTR a = (DWORD_PTR)-1, b = (DWORD_PTR)-1;
+        if (!SendMessageTimeoutW(h, WM_TVPTHUMB_STATE, 0, 0, SMTO_BLOCK, 5000, &a)) a = (DWORD_PTR)-1;
+        print_state("  now", (LRESULT)a);
+        Sleep(secs * 1000);
+        if (!SendMessageTimeoutW(h, WM_TVPTHUMB_STATE, 0, 0, SMTO_BLOCK, 5000, &b)) b = (DWORD_PTR)-1;
+        char what[32];
+        snprintf(what, sizeof what, "  after %d s", secs);
+        print_state(what, (LRESULT)b);
+        if ((LRESULT)a == -1 || (LRESULT)b == -1) bad++;
+    }
+    return bad ? 1 : 0;
+}
+
 // ---------------------------------------------------------------- capi: QuickLook 用の C の関数
 typedef void*(__stdcall* OpenFn)(const wchar_t*);
 typedef void(__stdcall* CloseFn)(void*);
@@ -596,6 +655,7 @@ static int capi(const wchar_t* dll, const wchar_t* file, const wchar_t* out, int
 }
 
 int wmain(int argc, wchar_t** argv) {
+    setvbuf(stdout, nullptr, _IONBF, 0);   // 途中で止まっても、そこまでの出力を残す
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int rc = 2;
     std::wstring mode = argc > 1 ? argv[1] : L"";
@@ -604,10 +664,11 @@ int wmain(int argc, wchar_t** argv) {
     else if (mode == L"preview" && argc >= 5) rc = preview(argv[2], argv[3], argv[4], argc > 5 ? _wtoi(argv[5]) : 800, argc > 6 ? _wtoi(argv[6]) : 600);
     else if (mode == L"refresh" && argc >= 3) rc = refresh(argv[2], argc > 3 ? argv[3] : L"96,256");
     else if (mode == L"play" && argc >= 5)
-        rc = play(argv[2], argv[3], argv[4], argc > 6 ? _wtoi(argv[5]) : 960, argc > 6 ? _wtoi(argv[6]) : 600, argc > 7 && std::wstring(argv[7]) == L"proxy");
+        rc = play(argv[2], argv[3], argv[4], argc > 6 ? _wtoi(argv[5]) : 960, argc > 6 ? _wtoi(argv[6]) : 600, argc > 7 ? argv[7] : L"");
+    else if (mode == L"probe") rc = probe(argc > 2 ? std::max(1, _wtoi(argv[2])) : 2);
     else if (mode == L"capi" && argc >= 7) rc = capi(argv[2], argv[3], argv[4], _wtoi(argv[5]), _wtoi(argv[6]));
     else if (mode == L"cycle" && argc >= 4) rc = cycle(argv[2], argv[3], argc > 4 ? _wtoi(argv[4]) : 20);
-    else printf("usage: direct DLL FILE OUT [size] | shell FILE OUT [size] | preview DLL FILE OUT [w h] | play DLL FILE OUT [w h] [proxy] | capi DLL FILE OUT w h | cycle DLL FILE [n] | refresh DIR [sizes]\n");
+    else printf("usage: direct DLL FILE OUT [size] | shell FILE OUT [size] | preview DLL FILE OUT [w h] | play DLL FILE OUT [w h] [proxy|host] | probe [secs] | capi DLL FILE OUT w h | cycle DLL FILE [n] | refresh DIR [sizes]\n");
     CoUninitialize();
     return rc;
 }
