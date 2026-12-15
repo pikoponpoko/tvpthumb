@@ -19,6 +19,17 @@ TVPaint 12.1 の .tvpp の中身を、Windows のエクスプローラーと XYp
 
 [QuickLook](https://github.com/QL-Win/QuickLook)（QL-Win）用のプラグインも同梱しています。.tvpp を選んで Space キーを押すと、同じように再生します。QuickLook では Space キーと矢印キーを QuickLook が使うため、一時停止は絵のクリック、コマ送りはマウスホイールで操作します。
 
+## ラベル
+
+.tvpp を右クリックし、［ラベル］から色を選ぶと、サムネイルのまわりにその色の枠を表示します。
+
+- 7 色（赤・オレンジ・黄・緑・青・紫・グレー）から選べます。複数のファイルをまとめて選択しても付けられます
+- 外すときは［ラベル］>［ラベルを外す］を選びます
+- Windows 11 のエクスプローラーでは［その他のオプションを確認］（Shift+F10）の中に表示されます。XYplorer では右クリックメニューに表示されます
+- ラベルはファイルの場所で記録します（`%APPDATA%\tvpthumb\labels.txt`）。TVPaint で上書き保存しても残りますが、名前の変更や移動をすると外れます
+- 枠は中アイコン以上の表示で表示されます。詳細表示・一覧表示には表示されません
+- XYplorer はサムネイルを独自にキャッシュするため、付け外しを反映するには［View］>［Caches］>［Refresh Thumbnails］（Ctrl+Alt+F5）を実行してください
+
 ## インストール
 
 [Releases](https://github.com/pikoponpoko/tvpthumb/releases) から zip をダウンロードして展開し、`install.bat` をダブルクリックします。管理者権限は不要で、使っている Windows ユーザーだけにインストールされます。
@@ -48,6 +59,7 @@ sh pack.sh .    # 配布用の zip（.qlplugin も作ります）
 
 - `tvpthumb_test_x64.exe shell <.tvpp> <出力.png> 256` エクスプローラーと同じ経路でサムネイルを PNG に書き出す
 - `tvpthumb_test_x64.exe refresh <フォルダー> 96,256` フォルダー内の .tvpp のサムネイルを作り直し、エクスプローラーのキャッシュを更新する
+- `tvpthumb_test_x64.exe menu <DLL> <red|…|gray|none|list> <.tvpp>…` ラベルのメニューを登録せずに呼び出す
 - `tvpthumb_test_x64.exe play <DLL> <.tvpp> <出力> [幅 高さ] [proxy]` プレビューウィンドウで再生・一時停止・コマ送り・シーク・サイズ変更を試す（`proxy` はファイル名だけを返す IStream を別のスレッドから渡す）
 - `tvpthumb_test_x64.exe capi <DLL> <.tvpp> <出力.raw> <幅> <高さ>` QuickLook のプラグインが使う関数で全コマを書き出す
 - `tvpthumb_test_x64.exe cycle <DLL> <.tvpp> [回数]` プレビューの表示と終了を繰り返す
@@ -56,12 +68,13 @@ sh pack.sh .    # 配布用の zip（.qlplugin も作ります）
 
 すべて `HKCU\Software\Classes` に登録します。
 
-- サムネイル: IThumbnailProvider `{9C5606CB-DAF2-4D14-BD87-2A3E2889D9CD}`
+- サムネイル: IThumbnailProvider `{9C5606CB-DAF2-4D14-BD87-2A3E2889D9CD}`（ラベルをファイルの場所で引くため IInitializeWithItem で初期化し、`DisableProcessIsolation`=1）
 - プレビュー: IPreviewHandler `{03FD1E89-03A8-4A83-BB1D-51369358DCDA}`
+- ラベルのメニュー: IContextMenu `{76923FD5-51FD-4EFF-807B-473EDB6D5936}`（`SystemFileAssociations\.tvpp\ShellEx\ContextMenuHandlers\TVPthumbLabel`）
 - `.tvpp\ShellEx`、`HKCU\Software\Microsoft\Windows\CurrentVersion\PreviewHandlers`
 - `.tvpp` と `SystemFileAssociations\.tvpp` に `Treatment`=0・`TypeOverlay`=""（影とアプリのアイコンを重ねない）
 
-アンインストールでは、足した値とキーだけを削除します。
+アンインストールでは、足した値とキーだけを削除します。ラベルの記録（`%APPDATA%\tvpthumb\labels.txt`）は残ります。
 
 ## ライセンス
 
@@ -71,4 +84,4 @@ TVPaint Développement の公式ツールではありません。
 
 ## English
 
-TVPthumb is a Windows shell extension that shows thumbnails and previews of TVPaint 12.1 `.tvpp` files in File Explorer and XYplorer. The first frame of each clip is cropped to the camera frame and labeled with the clip name. The preview pane plays the visible clips in file order, with the camera moves; click the picture or press Space to pause, and use the arrow keys or the mouse wheel to step one frame at a time. A plugin for [QuickLook](https://github.com/QL-Win/QuickLook) is included (install it by previewing the `.qlplugin` file in QuickLook). Download the zip from [Releases](https://github.com/pikoponpoko/tvpthumb/releases), extract it and double-click `install.bat` (per-user, no admin rights). Uninstall with `install.bat /u`. MIT License. Not affiliated with TVPaint Développement.
+TVPthumb is a Windows shell extension that shows thumbnails and previews of TVPaint 12.1 `.tvpp` files in File Explorer and XYplorer. The first frame of each clip is cropped to the camera frame and labeled with the clip name. The preview pane plays the visible clips in file order, with the camera moves; click the picture or press Space to pause, and use the arrow keys or the mouse wheel to step one frame at a time. A plugin for [QuickLook](https://github.com/QL-Win/QuickLook) is included (install it by previewing the `.qlplugin` file in QuickLook). Right-click a `.tvpp` file and choose **Label** to mark it with one of seven colors; the color appears as a border around the thumbnail. Labels are stored by file path in `%APPDATA%\tvpthumb\labels.txt`, so they persist when TVPaint saves the file but are removed when it is renamed or moved. Download the zip from [Releases](https://github.com/pikoponpoko/tvpthumb/releases), extract it and double-click `install.bat` (per-user, no admin rights). Uninstall with `install.bat /u`. MIT License. Not affiliated with TVPaint Développement.

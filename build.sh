@@ -13,7 +13,7 @@ LIBS="-l:libz.a -lole32 -loleaut32 -luuid -lgdi32 -luser32 -lshlwapi -lshell32 -
 for arch in x86_64 i686; do
   case $arch in x86_64) tag=x64; FIX= ;; i686) tag=x86; FIX=-Wl,--enable-stdcall-fixup ;; esac
   CXX=$arch-w64-mingw32-g++
-  $CXX $FLAGS -shared -o "$OUT/tvpthumb_$tag.dll" src/dll.cpp src/preview.cpp src/capi.cpp src/play.cpp src/tvpp.cpp src/tvpthumb.def $LINK $FIX $LIBS
+  $CXX $FLAGS -shared -o "$OUT/tvpthumb_$tag.dll" src/dll.cpp src/preview.cpp src/capi.cpp src/play.cpp src/tvpp.cpp src/label.cpp src/tvpthumb.def $LINK $FIX $LIBS
   $CXX $FLAGS -municode -o "$OUT/tvpthumb_test_$tag.exe" test/wintest.cpp $LINK $LIBS
 done
 if command -v dotnet >/dev/null 2>&1; then

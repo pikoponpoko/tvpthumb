@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "iids.h"
+#include "label.h"
 #include "preview.h"
 #include "tvpp.h"
 
@@ -22,15 +23,22 @@ static const CLSID CLSID_TvppThumb = {0x9c5606cb, 0xdaf2, 0x4d14, {0xbd, 0x87, 0
 // {03FD1E89-03A8-4A83-BB1D-51369358DCDA}
 static const CLSID CLSID_TvppPreview = {0x03fd1e89, 0x03a8, 0x4a83, {0xbb, 0x1d, 0x51, 0x36, 0x93, 0x58, 0xdc, 0xda}};
 
+// {76923FD5-51FD-4EFF-807B-473EDB6D5936} 右クリックの「ラベル」
+static const CLSID CLSID_TvppLabelMenu = {0x76923fd5, 0x51fd, 0x4eff, {0x80, 0x7b, 0x47, 0x3e, 0xdb, 0x6d, 0x59, 0x36}};
+
 static const wchar_t* SZ_THUMB = L"{9C5606CB-DAF2-4D14-BD87-2A3E2889D9CD}";
 static const wchar_t* SZ_PREVIEW = L"{03FD1E89-03A8-4A83-BB1D-51369358DCDA}";
 static const wchar_t* SHELLEX_THUMB = L"{E357FCCD-A995-4576-B01F-234630154E96}";
 static const wchar_t* SHELLEX_PREVIEW = L"{8895B1C6-B41F-4C1C-A562-0D564250836F}";
 static const wchar_t* NAME_THUMB = L"TVPaint tvpp Thumbnail";
 static const wchar_t* NAME_PREVIEW = L"TVPaint tvpp Preview";
+static const wchar_t* SZ_LABELMENU = L"{76923FD5-51FD-4EFF-807B-473EDB6D5936}";
+static const wchar_t* NAME_LABELMENU = L"TVPthumb Label";
 
 HINSTANCE g_inst = nullptr;
 LONG g_refs = 0;
+void dll_addref() { InterlockedIncrement(&g_refs); }
+void dll_release() { InterlockedDecrement(&g_refs); }
 
 // ---------------------------------------------------------------- IStream を読む
 struct StreamSource : tvpp::Source {
@@ -147,7 +155,8 @@ HBITMAP render_sheet(IStream* stream, int maxw, int maxh, int* ow, int* oh) {
 }
 
 // ---------------------------------------------------------------- サムネイル
-class ThumbProvider final : public IThumbnailProvider, public IInitializeWithStream {
+// ラベルをファイルの場所で引くので、ストリームではなくファイル（パス）で受け取る（CLSID に DisableProcessIsolation=1）
+class ThumbProvider final : public IThumbnailProvider, public IInitializeWithItem, public IInitializeWithFile {
 public:
     ThumbProvider() { InterlockedIncrement(&g_refs); }
     ~ThumbProvider() {
@@ -158,7 +167,8 @@ public:
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
         if (riid == IID_Tp_Unknown || riid == IID_Tp_ThumbnailProvider) *ppv = static_cast<IThumbnailProvider*>(this);
-        else if (riid == IID_Tp_InitializeWithStream) *ppv = static_cast<IInitializeWithStream*>(this);
+        else if (riid == IID_Tp_InitializeWithItem) *ppv = static_cast<IInitializeWithItem*>(this);
+        else if (riid == IID_Tp_InitializeWithFile) *ppv = static_cast<IInitializeWithFile*>(this);
         else return E_NOINTERFACE;
         AddRef();
         return S_OK;
@@ -169,12 +179,22 @@ public:
         if (!r) delete this;
         return r;
     }
-    IFACEMETHODIMP Initialize(IStream* s, DWORD) {
+    IFACEMETHODIMP Initialize(LPCWSTR path, DWORD) {
         if (stream_) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
-        if (!s) return E_INVALIDARG;
-        stream_ = s;
-        stream_->AddRef();
+        if (!path || !*path) return E_INVALIDARG;
+        HRESULT hr = SHCreateStreamOnFileEx(path, STGM_READ | STGM_SHARE_DENY_NONE, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &stream_);
+        if (FAILED(hr)) return hr;
+        path_ = path;
         return S_OK;
+    }
+    IFACEMETHODIMP Initialize(IShellItem* item, DWORD mode) {
+        if (!item) return E_INVALIDARG;
+        PWSTR p = nullptr;
+        HRESULT hr = item->GetDisplayName(SIGDN_FILESYSPATH, &p);
+        if (FAILED(hr)) return hr;
+        hr = Initialize((LPCWSTR)p, mode);
+        CoTaskMemFree(p);
+        return hr;
     }
     IFACEMETHODIMP GetThumbnail(UINT cx, HBITMAP* phbmp, WTS_ALPHATYPE* alpha) {
         if (!phbmp || !alpha) return E_POINTER;
@@ -183,8 +203,10 @@ public:
         if (!stream_) return E_UNEXPECTED;
         try {
             int maxdim = std::max(16, std::min((int)cx, 1280));
-            HBITMAP bmp = render_sheet(stream_, maxdim, maxdim, nullptr, nullptr);
+            int id = label::get(path_), t = id ? label::frame_width(maxdim) : 0;   // 枠はカット名の札に重ねず外側に足す
+            HBITMAP bmp = render_sheet(stream_, maxdim - 2 * t, maxdim - 2 * t, nullptr, nullptr);
             if (!bmp) return E_FAIL;
+            if (id) bmp = label::add_frame(bmp, id, t);
             *phbmp = bmp;
             *alpha = WTSAT_ARGB;
             return S_OK;
@@ -196,6 +218,7 @@ public:
 private:
     LONG ref_ = 1;
     IStream* stream_ = nullptr;
+    std::wstring path_;
 };
 
 // ---------------------------------------------------------------- クラスファクトリー
@@ -235,6 +258,41 @@ public:
     }
     Factory() { InterlockedIncrement(&g_refs); }
     ~Factory() { InterlockedDecrement(&g_refs); }
+
+private:
+    LONG ref_ = 1;
+};
+
+// 右クリックのメニューは label.cpp で作る
+class LabelMenuFactory final : public IClassFactory {
+public:
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (riid == IID_Tp_Unknown || riid == IID_Tp_ClassFactory) {
+            *ppv = static_cast<IClassFactory*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&ref_); }
+    IFACEMETHODIMP_(ULONG) Release() {
+        LONG r = InterlockedDecrement(&ref_);
+        if (!r) delete this;
+        return r;
+    }
+    IFACEMETHODIMP CreateInstance(IUnknown* outer, REFIID riid, void** ppv) {
+        if (outer) return CLASS_E_NOAGGREGATION;
+        return label_menu_create(riid, ppv);
+    }
+    IFACEMETHODIMP LockServer(BOOL lock) {
+        if (lock) InterlockedIncrement(&g_refs);
+        else InterlockedDecrement(&g_refs);
+        return S_OK;
+    }
+    LabelMenuFactory() { InterlockedIncrement(&g_refs); }
+    ~LabelMenuFactory() { InterlockedDecrement(&g_refs); }
 
 private:
     LONG ref_ = 1;
@@ -288,6 +346,7 @@ static std::wstring module_path() {
 static const wchar_t* KEY_CLSID = L"Software\\Classes\\CLSID\\";
 static const wchar_t* KEY_EXT = L"Software\\Classes\\.tvpp";
 static const wchar_t* KEY_SFA = L"Software\\Classes\\SystemFileAssociations\\.tvpp";
+static const wchar_t* KEY_MENU = L"\\ShellEx\\ContextMenuHandlers\\TVPthumbLabel";
 static const wchar_t* KEY_PREVIEWERS = L"Software\\Microsoft\\Windows\\CurrentVersion\\PreviewHandlers";
 
 extern "C" HRESULT __stdcall DllRegisterServer() {
@@ -298,6 +357,7 @@ extern "C" HRESULT __stdcall DllRegisterServer() {
     ok &= set_str(HKEY_CURRENT_USER, clsid + SZ_THUMB, nullptr, NAME_THUMB);
     ok &= set_str(HKEY_CURRENT_USER, clsid + SZ_THUMB + L"\\InprocServer32", nullptr, path);
     ok &= set_str(HKEY_CURRENT_USER, clsid + SZ_THUMB + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+    ok &= set_dword(HKEY_CURRENT_USER, clsid + SZ_THUMB, L"DisableProcessIsolation", 1);
     ok &= set_str(HKEY_CURRENT_USER, ext + L"\\ShellEx\\" + SHELLEX_THUMB, nullptr, SZ_THUMB);
     // 影・ふち・アプリのアイコンを重ねない
     for (const std::wstring& k : {ext, sfa}) {
@@ -313,6 +373,11 @@ extern "C" HRESULT __stdcall DllRegisterServer() {
     ok &= set_str(HKEY_CURRENT_USER, clsid + SZ_PREVIEW + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
     ok &= set_str(HKEY_CURRENT_USER, ext + L"\\ShellEx\\" + SHELLEX_PREVIEW, nullptr, SZ_PREVIEW);
     ok &= set_str(HKEY_CURRENT_USER, KEY_PREVIEWERS, SZ_PREVIEW, NAME_PREVIEW);
+    // 右クリックの「ラベル」（TVPaint の ProgID に関係なく出るよう SystemFileAssociations に）
+    ok &= set_str(HKEY_CURRENT_USER, clsid + SZ_LABELMENU, nullptr, NAME_LABELMENU);
+    ok &= set_str(HKEY_CURRENT_USER, clsid + SZ_LABELMENU + L"\\InprocServer32", nullptr, path);
+    ok &= set_str(HKEY_CURRENT_USER, clsid + SZ_LABELMENU + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+    ok &= set_str(HKEY_CURRENT_USER, sfa + KEY_MENU, nullptr, SZ_LABELMENU);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return ok ? S_OK : SELFREG_E_CLASS;
 }
@@ -321,6 +386,10 @@ extern "C" HRESULT __stdcall DllUnregisterServer() {
     std::wstring clsid = KEY_CLSID, ext = KEY_EXT, sfa = KEY_SFA;
     del_clsid(clsid + SZ_THUMB);
     del_clsid(clsid + SZ_PREVIEW);
+    del_clsid(clsid + SZ_LABELMENU);
+    RegDeleteKeyW(HKEY_CURRENT_USER, (sfa + KEY_MENU).c_str());
+    del_if_empty(sfa + L"\\ShellEx\\ContextMenuHandlers");
+    del_if_empty(sfa + L"\\ShellEx");
     RegDeleteKeyW(HKEY_CURRENT_USER, (ext + L"\\ShellEx\\" + SHELLEX_THUMB).c_str());
     RegDeleteKeyW(HKEY_CURRENT_USER, (ext + L"\\ShellEx\\" + SHELLEX_PREVIEW).c_str());
     del_if_empty(ext + L"\\ShellEx");
@@ -340,6 +409,7 @@ extern "C" HRESULT __stdcall DllGetClassObject(REFCLSID clsid, REFIID riid, void
     IClassFactory* f = nullptr;
     if (clsid == CLSID_TvppThumb) f = new (std::nothrow) Factory<ThumbProvider>();
     else if (clsid == CLSID_TvppPreview) f = new (std::nothrow) Factory<PreviewHandler>();
+    else if (clsid == CLSID_TvppLabelMenu) f = new (std::nothrow) LabelMenuFactory();
     else return CLASS_E_CLASSNOTAVAILABLE;
     if (!f) return E_OUTOFMEMORY;
     HRESULT hr = f->QueryInterface(riid, ppv);
