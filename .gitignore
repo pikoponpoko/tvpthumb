@@ -1,0 +1,4 @@
+dist/*.dll
+dist/*.exe
+dist/SHA256SUMS.txt
+*.zip
