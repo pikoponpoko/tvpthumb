@@ -60,7 +60,7 @@ sh pack.sh .    # 配布用の zip（.qlplugin も作ります）
 - `tvpthumb_test_x64.exe shell <.tvpp> <出力.png> 256` エクスプローラーと同じ経路でサムネイルを PNG に書き出す
 - `tvpthumb_test_x64.exe refresh <フォルダー> 96,256` フォルダー内の .tvpp のサムネイルを作り直し、エクスプローラーのキャッシュを更新する
 - `tvpthumb_test_x64.exe menu <DLL> <red|…|gray|none|list> <.tvpp>…` ラベルのメニューを登録せずに呼び出す
-- `tvpthumb_test_x64.exe play <DLL> <.tvpp> <出力> [幅 高さ] [file|proxy|local|path|item|host]` プレビューウィンドウで再生・一時停止・コマ送り・シーク・サイズ変更を試し、ファイルの読み込み方を表示する
+- `tvpthumb_test_x64.exe play <DLL> <.tvpp> <出力> [幅 高さ] [file|proxy|local|path|item|auto|host]` プレビューウィンドウで再生・一時停止・コマ送り・シーク・サイズ変更を試し、ファイルの読み込み方を表示する
   - `file`（既定）: `SHCreateStreamOnFileEx` の IStream を渡す
   - `proxy`: ファイル名だけを返す IStream を別のスレッドから渡す（プロキシ）
   - `local`: ファイル名だけを返す IStream を同じスレッドで渡す（プレビューウィンドウのスレッドで読む形になる）
