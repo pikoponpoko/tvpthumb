@@ -22,4 +22,4 @@ DLL は %LOCALAPPDATA%\tvpthumb にコピーされるので、インストール
 ・Windows 10・11（64 ビット）用です。32 ビットのアプリでも表示されます
 ・TVPaint 12.1 で作った .tvpp で動作を確認しています
 ・TVPaint Développement の公式ツールではありません
-・同梱ライブラリーのライセンスは LICENSES.txt にあります
+・MIT ライセンスです。同梱ライブラリーのものも含め、LICENSES.txt にあります

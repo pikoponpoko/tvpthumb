@@ -47,8 +47,12 @@ sh pack.sh .    # 配布用の zip
 
 アンインストールでは、足した値とキーだけを削除します。
 
-TVPaint Développement の公式ツールではありません。同梱ライブラリーのライセンスは [dist/LICENSES.txt](dist/LICENSES.txt) にあります。
+## ライセンス
+
+MIT（[LICENSE](LICENSE)）。同梱の zlib・winpthreads のライセンスは [dist/LICENSES.txt](dist/LICENSES.txt) にあります。
+
+TVPaint Développement の公式ツールではありません。
 
 ## English
 
-tvpthumb is a Windows shell extension that shows thumbnails and previews of TVPaint 12.1 `.tvpp` files in File Explorer and XYplorer. The first frame of each clip is cropped to the camera frame and labeled with the clip name. Download the zip from [Releases](https://github.com/pikoponpoko/tvpthumb/releases), extract it and double-click `install.bat` (per-user, no admin rights). Uninstall with `install.bat /u`. Not affiliated with TVPaint Développement.
+tvpthumb is a Windows shell extension that shows thumbnails and previews of TVPaint 12.1 `.tvpp` files in File Explorer and XYplorer. The first frame of each clip is cropped to the camera frame and labeled with the clip name. Download the zip from [Releases](https://github.com/pikoponpoko/tvpthumb/releases), extract it and double-click `install.bat` (per-user, no admin rights). Uninstall with `install.bat /u`. MIT License. Not affiliated with TVPaint Développement.
