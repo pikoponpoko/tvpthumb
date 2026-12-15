@@ -203,9 +203,10 @@ public:
         if (!stream_) return E_UNEXPECTED;
         try {
             int maxdim = std::max(16, std::min((int)cx, 1280));
-            HBITMAP bmp = render_sheet(stream_, maxdim, maxdim, nullptr, nullptr);
+            int id = label::get(path_), t = id ? label::frame_width(maxdim) : 0;   // 枠はカット名の札に重ねず外側に足す
+            HBITMAP bmp = render_sheet(stream_, maxdim - 2 * t, maxdim - 2 * t, nullptr, nullptr);
             if (!bmp) return E_FAIL;
-            label::draw_frame(bmp, label::get(path_));
+            if (id) bmp = label::add_frame(bmp, id, t);
             *phbmp = bmp;
             *alpha = WTSAT_ARGB;
             return S_OK;

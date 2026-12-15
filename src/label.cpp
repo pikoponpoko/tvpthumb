@@ -219,27 +219,47 @@ bool set(const std::vector<std::wstring>& paths, int id) {
 }
 
 // ---------------------------------------------------------------- 色枠
-void draw_frame(HBITMAP bmp, int id) {
-    if (id < 1 || id > COUNT || !bmp) return;
+int frame_width(int maxdim) { return std::max(3, (int)(maxdim * 0.03 + 0.5)); }   // 256 で 8 px、96 で 3 px
+
+HBITMAP add_frame(HBITMAP inner, int id, int t) {
+    if (id < 1 || id > COUNT || !inner || t < 1) return inner;
     DIBSECTION ds = {};
-    if (GetObjectW(bmp, sizeof(ds), &ds) != sizeof(ds) || !ds.dsBm.bmBits || ds.dsBm.bmBitsPixel != 32) return;
-    int w = ds.dsBm.bmWidth, h = ds.dsBm.bmHeight;
-    if (w < 8 || h < 8) return;
+    if (GetObjectW(inner, sizeof(ds), &ds) != sizeof(ds) || !ds.dsBm.bmBits || ds.dsBm.bmBitsPixel != 32) return inner;
     GdiFlush();
-    int t = std::max(3, (int)(std::min(w, h) * 0.035 + 0.5));   // 256 で 9 px、96 で 3 px
+    int w = ds.dsBm.bmWidth, h = ds.dsBm.bmHeight, W = w + 2 * t, H = h + 2 * t;
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = W;
+    bi.bmiHeader.biHeight = -H;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP out = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!out || !bits) {
+        if (out) DeleteObject(out);
+        return inner;
+    }
     COLORREF c = color(id).rgb;
     uint8_t px[4] = {GetBValue(c), GetGValue(c), GetRValue(c), 255};
-    uint8_t* bits = (uint8_t*)ds.dsBm.bmBits;
-    int stride = ds.dsBm.bmWidthBytes;
+    uint8_t* dst = (uint8_t*)bits;
+    const uint8_t* src = (const uint8_t*)ds.dsBm.bmBits;
     bool topdown = ds.dsBmih.biHeight < 0;
-    for (int y = 0; y < h; y++) {
-        uint8_t* row = bits + (size_t)(topdown ? y : h - 1 - y) * stride;
-        bool full = y < t || y >= h - t;
-        for (int x = 0; x < w; x++) {
-            if (!full && x >= t && x < w - t) { x = w - t - 1; continue; }
-            memcpy(row + x * 4, px, 4);
+    for (int y = 0; y < H; y++) {
+        uint8_t* row = dst + (size_t)y * W * 4;
+        if (y < t || y >= H - t) {
+            for (int x = 0; x < W; x++) memcpy(row + x * 4, px, 4);
+            continue;
         }
+        for (int x = 0; x < t; x++) {
+            memcpy(row + x * 4, px, 4);
+            memcpy(row + (W - 1 - x) * 4, px, 4);
+        }
+        int sy = y - t;
+        memcpy(row + t * 4, src + (size_t)(topdown ? sy : h - 1 - sy) * ds.dsBm.bmWidthBytes, (size_t)w * 4);
     }
+    DeleteObject(inner);
+    return out;
 }
 
 }  // namespace label
@@ -286,7 +306,15 @@ static DWORD WINAPI refresh_thread(void* arg) {
 }
 
 // メニューの色の丸（32 ビット premultiplied）
-static HBITMAP dot_bitmap(COLORREF c, int size) {
+static double seg_dist(double px, double py, double ax, double ay, double bx, double by) {
+    double vx = bx - ax, vy = by - ay, t = ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy);
+    t = std::max(0.0, std::min(1.0, t));
+    double dx = px - (ax + t * vx), dy = py - (ay + t * vy);
+    return dx * dx + dy * dy;
+}
+
+// 今のラベルは丸の中に白いチェック（hbmpItem があるとメニューのチェックの印が出ないため）
+static HBITMAP dot_bitmap(COLORREF c, int size, bool check) {
     BITMAPINFO bi = {};
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth = size;
@@ -298,21 +326,25 @@ static HBITMAP dot_bitmap(COLORREF c, int size) {
     HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     if (!bmp || !bits) return bmp;
     uint8_t* p = (uint8_t*)bits;
-    double r = size * 0.36, cx = size / 2.0, cy = size / 2.0;
+    double r = size * (check ? 0.46 : 0.36), cx = size / 2.0, cy = size / 2.0;
+    double lw = std::max(1.2, size * 0.09), lw2 = lw * lw;
+    double ax = size * 0.28, ay = size * 0.52, bx = size * 0.44, by = size * 0.67, ex = size * 0.73, ey = size * 0.35;
     for (int y = 0; y < size; y++)
         for (int x = 0; x < size; x++) {
             // 4×4 の下見本で縁をなめらかに
-            int in = 0;
+            int in = 0, mark = 0;
             for (int sy = 0; sy < 4; sy++)
                 for (int sx = 0; sx < 4; sx++) {
-                    double dx = x + (sx + 0.5) / 4 - cx, dy = y + (sy + 0.5) / 4 - cy;
-                    if (dx * dx + dy * dy <= r * r) in++;
+                    double fx = x + (sx + 0.5) / 4, fy = y + (sy + 0.5) / 4, dx = fx - cx, dy = fy - cy;
+                    if (dx * dx + dy * dy > r * r) continue;
+                    in++;
+                    if (check && (seg_dist(fx, fy, ax, ay, bx, by) <= lw2 / 4 || seg_dist(fx, fy, bx, by, ex, ey) <= lw2 / 4)) mark++;
                 }
-            int a = in * 255 / 16;
+            int a = in * 255 / 16, wa = mark * 255 / 16;   // wa: 白の量（丸の中だけ）
             uint8_t* q = p + ((size_t)y * size + x) * 4;
-            q[0] = (uint8_t)(GetBValue(c) * a / 255);
-            q[1] = (uint8_t)(GetGValue(c) * a / 255);
-            q[2] = (uint8_t)(GetRValue(c) * a / 255);
+            q[0] = (uint8_t)((GetBValue(c) * (a - wa) + 255 * wa) / 255);
+            q[1] = (uint8_t)((GetGValue(c) * (a - wa) + 255 * wa) / 255);
+            q[2] = (uint8_t)((GetRValue(c) * (a - wa) + 255 * wa) / 255);
             q[3] = (uint8_t)a;
         }
     return bmp;
@@ -375,7 +407,7 @@ public:
         if (size < 12) size = 16;
         for (int id = 1; id <= label::COUNT; id++) {
             const label::Color& c = label::color(id);
-            HBITMAP b = dot_bitmap(c.rgb, size);
+            HBITMAP b = dot_bitmap(c.rgb, size, id == cur);
             if (b) bmps_.push_back(b);
             MENUITEMINFOW mi = {};
             mi.cbSize = sizeof(mi);

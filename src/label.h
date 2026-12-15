@@ -25,8 +25,10 @@ bool set(const std::vector<std::wstring>& paths, int id);
 
 std::wstring store_path();
 
-// 32 ビット（premultiplied）の絵のふちに、ラベルの色の枠を描く
-void draw_frame(HBITMAP bmp, int id);
+// 枠の太さ（maxdim 四方のサムネイルのとき）
+int frame_width(int maxdim);
+// 32 ビット（premultiplied）の絵のまわりに太さ t の色の枠を足した絵を返す（絵には重ねない。inner は消す）
+HBITMAP add_frame(HBITMAP inner, int id, int t);
 
 // 中身（テストのため Windows に頼らない形）
 std::string normalize_key(const std::wstring& path);   // 大文字にそろえた UTF-8
