@@ -1,5 +1,5 @@
-// エクスプローラー・XYplorer 用の .tvpp のサムネイル（IThumbnailProvider）とプレビュー（IPreviewHandler）。
-// 各クリップの 1 コマ目をカメラの枠で並べ、カット名を左上に出す。登録はユーザーごと（HKCU、管理者は要らない）
+// エクスプローラー・XYplorer 用の .tvpp のサムネイル（IThumbnailProvider）とプレビュー（IPreviewHandler、preview.cpp）。
+// サムネイルは各クリップの 1 コマ目をカメラの枠で並べ、カット名を左上に出す。登録はユーザーごと（HKCU、管理者は要らない）
 #include <windows.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "iids.h"
+#include "preview.h"
 #include "tvpp.h"
 
 // {9C5606CB-DAF2-4D14-BD87-2A3E2889D9CD}
@@ -28,9 +29,8 @@ static const wchar_t* SHELLEX_PREVIEW = L"{8895B1C6-B41F-4C1C-A562-0D564250836F}
 static const wchar_t* NAME_THUMB = L"TVPaint tvpp Thumbnail";
 static const wchar_t* NAME_PREVIEW = L"TVPaint tvpp Preview";
 
-static HINSTANCE g_inst = nullptr;
-static LONG g_refs = 0;
-static const wchar_t* WND_CLASS = L"TvppThumbPreview";
+HINSTANCE g_inst = nullptr;
+LONG g_refs = 0;
 
 // ---------------------------------------------------------------- IStream を読む
 struct StreamSource : tvpp::Source {
@@ -108,7 +108,7 @@ static void draw_labels(HBITMAP bmp, uint8_t* bits, int width, const tvpp::Layou
 }
 
 // maxw×maxh に収まる 32 ビット（premultiplied、すき間は透明）の絵。読めないときは nullptr
-static HBITMAP render_sheet(IStream* stream, int maxw, int maxh, int* ow, int* oh) {
+HBITMAP render_sheet(IStream* stream, int maxw, int maxh, int* ow, int* oh) {
     StreamSource src(stream);
     tvpp::Project p;
     std::string err;
@@ -196,194 +196,6 @@ public:
 private:
     LONG ref_ = 1;
     IStream* stream_ = nullptr;
-};
-
-// ---------------------------------------------------------------- プレビュー（エクスプローラーのプレビューウィンドウ）
-class PreviewHandler final : public IPreviewHandler, public IPreviewHandlerVisuals, public IInitializeWithStream, public IObjectWithSite, public IOleWindow {
-public:
-    PreviewHandler() { InterlockedIncrement(&g_refs); }
-    ~PreviewHandler() {
-        Unload();
-        if (site_) site_->Release();
-        InterlockedDecrement(&g_refs);
-    }
-    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) {
-        if (!ppv) return E_POINTER;
-        *ppv = nullptr;
-        if (riid == IID_Tp_Unknown || riid == IID_Tp_PreviewHandler) *ppv = static_cast<IPreviewHandler*>(this);
-        else if (riid == IID_Tp_PreviewHandlerVisuals) *ppv = static_cast<IPreviewHandlerVisuals*>(this);
-        else if (riid == IID_Tp_InitializeWithStream) *ppv = static_cast<IInitializeWithStream*>(this);
-        else if (riid == IID_Tp_ObjectWithSite) *ppv = static_cast<IObjectWithSite*>(this);
-        else if (riid == IID_Tp_OleWindow) *ppv = static_cast<IOleWindow*>(this);
-        else return E_NOINTERFACE;
-        AddRef();
-        return S_OK;
-    }
-    IFACEMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&ref_); }
-    IFACEMETHODIMP_(ULONG) Release() {
-        LONG r = InterlockedDecrement(&ref_);
-        if (!r) delete this;
-        return r;
-    }
-    // IInitializeWithStream
-    IFACEMETHODIMP Initialize(IStream* s, DWORD) {
-        if (stream_) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
-        if (!s) return E_INVALIDARG;
-        stream_ = s;
-        stream_->AddRef();
-        return S_OK;
-    }
-    // IObjectWithSite
-    IFACEMETHODIMP SetSite(IUnknown* site) {
-        if (site_) site_->Release();
-        site_ = site;
-        if (site_) site_->AddRef();
-        return S_OK;
-    }
-    IFACEMETHODIMP GetSite(REFIID riid, void** ppv) {
-        if (!ppv) return E_POINTER;
-        *ppv = nullptr;
-        return site_ ? site_->QueryInterface(riid, ppv) : E_FAIL;
-    }
-    // IOleWindow
-    IFACEMETHODIMP GetWindow(HWND* phwnd) {
-        if (!phwnd) return E_INVALIDARG;
-        *phwnd = parent_;
-        return S_OK;
-    }
-    IFACEMETHODIMP ContextSensitiveHelp(BOOL) { return E_NOTIMPL; }
-    // IPreviewHandlerVisuals
-    IFACEMETHODIMP SetBackgroundColor(COLORREF c) {
-        bg_ = c;
-        if (hwnd_) InvalidateRect(hwnd_, nullptr, TRUE);
-        return S_OK;
-    }
-    IFACEMETHODIMP SetFont(const LOGFONTW*) { return S_OK; }
-    IFACEMETHODIMP SetTextColor(COLORREF) { return S_OK; }
-    // IPreviewHandler
-    IFACEMETHODIMP SetWindow(HWND hwnd, const RECT* prc) {
-        if (!hwnd || !prc) return E_INVALIDARG;
-        parent_ = hwnd;
-        rc_ = *prc;
-        if (hwnd_) {
-            SetParent(hwnd_, parent_);
-            Resize();
-        }
-        return S_OK;
-    }
-    IFACEMETHODIMP SetRect(const RECT* prc) {
-        if (!prc) return E_INVALIDARG;
-        rc_ = *prc;
-        if (hwnd_) Resize();
-        return S_OK;
-    }
-    IFACEMETHODIMP DoPreview() {
-        if (!stream_ || !parent_) return E_FAIL;
-        if (!hwnd_) {
-            hwnd_ = CreateWindowExW(0, WND_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, rc_.left, rc_.top, rc_.right - rc_.left,
-                                    rc_.bottom - rc_.top, parent_, nullptr, g_inst, this);
-            if (!hwnd_) return HRESULT_FROM_WIN32(GetLastError());
-        }
-        Render();
-        InvalidateRect(hwnd_, nullptr, TRUE);
-        return S_OK;
-    }
-    IFACEMETHODIMP Unload() {
-        if (hwnd_) {
-            DestroyWindow(hwnd_);
-            hwnd_ = nullptr;
-        }
-        if (bmp_) {
-            DeleteObject(bmp_);
-            bmp_ = nullptr;
-        }
-        if (stream_) {
-            stream_->Release();
-            stream_ = nullptr;
-        }
-        return S_OK;
-    }
-    IFACEMETHODIMP SetFocus() { return S_FALSE; }
-    IFACEMETHODIMP QueryFocus(HWND* phwnd) {
-        if (!phwnd) return E_INVALIDARG;
-        *phwnd = ::GetFocus();
-        return S_OK;
-    }
-    IFACEMETHODIMP TranslateAccelerator(MSG* pmsg) {
-        IPreviewHandlerFrame* frame = nullptr;
-        HRESULT hr = S_FALSE;
-        if (site_ && SUCCEEDED(site_->QueryInterface(IID_Tp_PreviewHandlerFrame, (void**)&frame))) {
-            hr = frame->TranslateAccelerator(pmsg);
-            frame->Release();
-        }
-        return hr;
-    }
-
-    static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
-        PreviewHandler* self = (PreviewHandler*)GetWindowLongPtrW(h, GWLP_USERDATA);
-        if (m == WM_NCCREATE) {
-            self = (PreviewHandler*)((CREATESTRUCTW*)lp)->lpCreateParams;
-            SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)self);
-        }
-        if (self && m == WM_PAINT) {
-            PAINTSTRUCT ps;
-            HDC dc = BeginPaint(h, &ps);
-            self->Paint(h, dc);
-            EndPaint(h, &ps);
-            return 0;
-        }
-        if (m == WM_ERASEBKGND) return 1;
-        return DefWindowProcW(h, m, wp, lp);
-    }
-
-private:
-    void Resize() {
-        SetWindowPos(hwnd_, nullptr, rc_.left, rc_.top, rc_.right - rc_.left, rc_.bottom - rc_.top, SWP_NOZORDER | SWP_NOACTIVATE);
-        int w = rc_.right - rc_.left, h = rc_.bottom - rc_.top;
-        if (stream_ && (std::abs(w - rw_) > 8 || std::abs(h - rh_) > 8)) Render();   // 大きさが変わったら並べ直す
-        InvalidateRect(hwnd_, nullptr, TRUE);
-    }
-    void Render() {
-        if (bmp_) {
-            DeleteObject(bmp_);
-            bmp_ = nullptr;
-        }
-        int w = std::min(2048, (int)(rc_.right - rc_.left) - 2 * MARGIN), h = std::min(2048, (int)(rc_.bottom - rc_.top) - 2 * MARGIN);
-        bw_ = bh_ = 0;
-        if (w < 16 || h < 16) return;
-        try {
-            bmp_ = render_sheet(stream_, w, h, &bw_, &bh_);
-        } catch (...) {
-            bmp_ = nullptr;
-        }
-        rw_ = rc_.right - rc_.left;
-        rh_ = rc_.bottom - rc_.top;
-    }
-    void Paint(HWND h, HDC dc) {
-        RECT r;
-        GetClientRect(h, &r);
-        HBRUSH br = CreateSolidBrush(bg_);
-        FillRect(dc, &r, br);
-        DeleteObject(br);
-        if (!bmp_) return;
-        int x = r.left + (r.right - r.left - bw_) / 2, y = r.top + (r.bottom - r.top - bh_) / 2;
-        HDC mdc = CreateCompatibleDC(dc);
-        HGDIOBJ old = SelectObject(mdc, bmp_);
-        BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        AlphaBlend(dc, x, y, bw_, bh_, mdc, 0, 0, bw_, bh_, bf);
-        SelectObject(mdc, old);
-        DeleteDC(mdc);
-    }
-
-    static constexpr int MARGIN = 8;
-    LONG ref_ = 1;
-    IStream* stream_ = nullptr;
-    IUnknown* site_ = nullptr;
-    HWND parent_ = nullptr, hwnd_ = nullptr;
-    RECT rc_ = {};
-    COLORREF bg_ = RGB(255, 255, 255);
-    HBITMAP bmp_ = nullptr;
-    int bw_ = 0, bh_ = 0, rw_ = 0, rh_ = 0;
 };
 
 // ---------------------------------------------------------------- クラスファクトリー
@@ -541,14 +353,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_inst = inst;
         DisableThreadLibraryCalls(inst);
-        WNDCLASSW wc = {};
-        wc.lpfnWndProc = PreviewHandler::WndProc;
-        wc.hInstance = inst;
-        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        wc.lpszClassName = WND_CLASS;
-        RegisterClassW(&wc);
+        preview_attach(inst);
     } else if (reason == DLL_PROCESS_DETACH) {
-        UnregisterClassW(WND_CLASS, inst);
+        preview_detach(inst);
     }
     return TRUE;
 }

@@ -2,3 +2,6 @@ dist/*.dll
 dist/*.exe
 dist/SHA256SUMS.txt
 *.zip
+dist/*.qlplugin
+quicklook/bin/
+quicklook/obj/

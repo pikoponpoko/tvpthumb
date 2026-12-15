@@ -4,3 +4,15 @@ EXPORTS
     DllCanUnloadNow PRIVATE
     DllRegisterServer PRIVATE
     DllUnregisterServer PRIVATE
+    TvpOpen
+    TvpClose
+    TvpCount
+    TvpFps
+    TvpAspect
+    TvpCutCount
+    TvpCutOf
+    TvpCut
+    TvpSetSize
+    TvpSetBudget
+    TvpPlayFrom
+    TvpFrame

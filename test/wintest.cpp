@@ -2,6 +2,10 @@
 //   tvpthumb_test direct DLL FILE.tvpp OUT.png [大きさ]   DLL を直接読んでサムネイルを作る
 //   tvpthumb_test shell FILE.tvpp OUT.png [大きさ]        登録済みのシェル（エクスプローラーと同じ道）でサムネイルを取る
 //   tvpthumb_test preview DLL FILE.tvpp OUT.png [幅 高さ]  プレビューの窓を作って描かれた絵を撮る
+//   tvpthumb_test play DLL FILE.tvpp OUT [幅 高さ] [proxy]  プレビューの窓で再生・一時停止・コマ送り・移動・大きさの変更を試す（途中の画面を OUT_n.png に）。
+//                                                    proxy: ファイル名だけを返す IStream を別のスレッドから渡す（エクスプローラーと同じ形）
+//   tvpthumb_test capi DLL FILE.tvpp OUT.raw 幅 高さ        QuickLook 用の C の関数で全コマを描き、BGRA を続けて書く
+//   tvpthumb_test cycle DLL FILE.tvpp [回数]                 プレビューを出してすぐ閉じるのを繰り返す（ファイルを次々に選ぶとき。半分は proxy）
 //   tvpthumb_test refresh フォルダー [大きさ,…]            フォルダーの .tvpp のサムネイルを作り直してシェルのキャッシュに入れ直す（.tvpp には触らない）
 #include <windows.h>
 #include <shlobj.h>
@@ -16,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 static const CLSID CLSID_TvppThumb = {0x9c5606cb, 0xdaf2, 0x4d14, {0xbd, 0x87, 0x2a, 0x3e, 0x28, 0x89, 0xd9, 0xcd}};
@@ -245,6 +250,351 @@ static int refresh(const wchar_t* dir, const wchar_t* sizes) {
     return errors ? 1 : 0;
 }
 
+// ---------------------------------------------------------------- play: プレビューの窓の再生を試す
+#define WM_TVPTHUMB_STATE (WM_APP + 0x54)   // src/preview.h と同じ
+
+// Stat でファイル名だけを返す IStream（エクスプローラーから渡されるストリームをまねる）
+struct NamelessStream : IStream {
+    LONG ref = 1;
+    IStream* s;
+    std::wstring name;
+    NamelessStream(IStream* s_, const std::wstring& n) : s(s_), name(n) {}
+    virtual ~NamelessStream() { s->Release(); }
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) {
+        static const IID IID_Seq = {0x0c733a30, 0x2a1c, 0x11ce, {0xad, 0xe5, 0x00, 0xaa, 0x00, 0x44, 0x77, 0x3d}};
+        static const IID IID_Str = {0x0000000c, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (riid == IID_Tp_Unknown || riid == IID_Seq || riid == IID_Str) {
+            *ppv = static_cast<IStream*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&ref); }
+    IFACEMETHODIMP_(ULONG) Release() {
+        LONG r = InterlockedDecrement(&ref);
+        if (!r) delete this;
+        return r;
+    }
+    IFACEMETHODIMP Read(void* pv, ULONG cb, ULONG* got) { return s->Read(pv, cb, got); }
+    IFACEMETHODIMP Write(const void*, ULONG, ULONG*) { return STG_E_ACCESSDENIED; }
+    IFACEMETHODIMP Seek(LARGE_INTEGER d, DWORD o, ULARGE_INTEGER* np) { return s->Seek(d, o, np); }
+    IFACEMETHODIMP SetSize(ULARGE_INTEGER) { return E_NOTIMPL; }
+    IFACEMETHODIMP CopyTo(IStream* t, ULARGE_INTEGER cb, ULARGE_INTEGER* r, ULARGE_INTEGER* w) { return s->CopyTo(t, cb, r, w); }
+    IFACEMETHODIMP Commit(DWORD) { return S_OK; }
+    IFACEMETHODIMP Revert() { return E_NOTIMPL; }
+    IFACEMETHODIMP LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) { return STG_E_INVALIDFUNCTION; }
+    IFACEMETHODIMP UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) { return STG_E_INVALIDFUNCTION; }
+    IFACEMETHODIMP Stat(STATSTG* st, DWORD flag) {
+        HRESULT hr = s->Stat(st, STATFLAG_NONAME);
+        if (SUCCEEDED(hr) && !(flag & STATFLAG_NONAME)) {
+            st->pwcsName = (LPOLESTR)CoTaskMemAlloc((name.size() + 1) * sizeof(wchar_t));
+            if (st->pwcsName) memcpy(st->pwcsName, name.c_str(), (name.size() + 1) * sizeof(wchar_t));
+        }
+        return hr;
+    }
+    IFACEMETHODIMP Clone(IStream**) { return E_NOTIMPL; }
+};
+
+// 別のスレッド（STA、メッセージを回し続ける）でストリームを作り、こちらへマーシャルして渡す
+struct StreamThread {
+    HANDLE quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    IStream* marshaled = nullptr;
+    std::thread th;
+    bool start(const wchar_t* file) {
+        std::wstring path(file);
+        th = std::thread([this, path] {
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            IStream* s = nullptr;
+            NamelessStream* ns = nullptr;
+            if (SUCCEEDED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &s))) {
+                ns = new NamelessStream(s, PathFindFileNameW(path.c_str()));
+                if (FAILED(CoMarshalInterThreadInterfaceInStream(IID_IStream, static_cast<IStream*>(ns), &marshaled))) marshaled = nullptr;
+            }
+            SetEvent(ready);
+            while (MsgWaitForMultipleObjects(1, &quit, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) {
+                MSG m;
+                while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            }
+            if (ns) ns->Release();
+            CoUninitialize();
+        });
+        WaitForSingleObject(ready, INFINITE);
+        return marshaled != nullptr;
+    }
+    IStream* take() {
+        IStream* s = nullptr;
+        if (FAILED(CoGetInterfaceAndReleaseStream(marshaled, IID_IStream, (void**)&s))) s = nullptr;
+        marshaled = nullptr;
+        return s;
+    }
+    ~StreamThread() {
+        SetEvent(quit);
+        if (th.joinable()) th.join();
+        CloseHandle(quit);
+        CloseHandle(ready);
+    }
+};
+
+static void pump(DWORD ms) {
+    DWORD t0 = GetTickCount();
+    MSG msg;
+    do {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(5);
+    } while (GetTickCount() - t0 < ms);
+}
+
+static bool snap(HWND host, int w, int h, const std::wstring& path) {
+    RedrawWindow(host, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    HDC hdc = GetDC(host);
+    HDC mdc = CreateCompatibleDC(hdc);
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits;
+    HBITMAP bmp = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ old = SelectObject(mdc, bmp);
+    BitBlt(mdc, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+    SelectObject(mdc, old);
+    DeleteDC(mdc);
+    ReleaseDC(host, hdc);
+    bool ok = save_png(bmp, path.c_str(), false);
+    DeleteObject(bmp);
+    return ok;
+}
+
+static int play(const wchar_t* dll, const wchar_t* file, const wchar_t* out, int w, int h, bool proxy) {
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"TvppPlayHost";
+    RegisterClassW(&wc);
+    RECT wr = {0, 0, w, h};
+    AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, FALSE);
+    HWND host = CreateWindowExW(0, wc.lpszClassName, L"host", WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, wr.right - wr.left,
+                                wr.bottom - wr.top, nullptr, nullptr, wc.hInstance, nullptr);
+    IPreviewHandler* ph = nullptr;
+    HRESULT hr = create_from_dll(dll, CLSID_TvppPreview, IID_Tp_PreviewHandler, (void**)&ph);
+    if (FAILED(hr)) { printf("create %08lx\n", hr); return 1; }
+    IInitializeWithStream* iws = nullptr;
+    ph->QueryInterface(IID_Tp_InitializeWithStream, (void**)&iws);
+    StreamThread st;
+    IStream* s = nullptr;
+    if (proxy) {
+        if (!st.start(file) || !(s = st.take())) { printf("proxy stream failed\n"); return 1; }
+    } else {
+        hr = SHCreateStreamOnFileEx(file, STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &s);
+        if (FAILED(hr)) { printf("stream %08lx\n", hr); return 1; }
+    }
+    iws->Initialize(s, STGM_READ);
+    IPreviewHandlerVisuals* vis = nullptr;
+    if (SUCCEEDED(ph->QueryInterface(IID_Tp_PreviewHandlerVisuals, (void**)&vis))) {
+        vis->SetBackgroundColor(RGB(32, 32, 32));
+        vis->Release();
+    }
+    RECT rc = {0, 0, w, h};
+    ph->SetWindow(host, &rc);
+    DWORD t0 = GetTickCount();
+    hr = ph->DoPreview();
+    printf("DoPreview %08lx %lu ms\n", hr, GetTickCount() - t0);
+    HWND child = FindWindowExW(host, nullptr, L"TvppThumbPreview", nullptr);
+    if (!child) { printf("no preview window\n"); return 1; }
+    auto state = [&](const char* what) {
+        LRESULT v = SendMessageW(child, WM_TVPTHUMB_STATE, 0, 0);
+        int f = (int)(v & 0xffffff);
+        printf("%-28s frame %4d %s\n", what, f, (v & 0x40000000) ? "playing" : "paused");
+        return f;
+    };
+    int fails = 0;
+    auto expect = [&](bool ok, const char* what) {
+        if (!ok) { printf("  NG: %s\n", what); fails++; }
+    };
+    int n = 0;
+    std::wstring base(out);
+    state("start");
+    pump(1000);
+    int a = state("after 1 s");
+    pump(1000);
+    int b = state("after 2 s");
+    expect(b > a, "再生で進む");
+    snap(host, w, h, base + L"_1.png");
+    // 絵の真ん中をクリック → 一時停止
+    PostMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(w / 2, h / 2));
+    PostMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(w / 2, h / 2));
+    pump(100);
+    int c = state("click picture");
+    pump(500);
+    int d = state("+0.5 s");
+    expect(c == d, "クリックで止まる");
+    SendMessageW(child, WM_KEYDOWN, VK_RIGHT, 0);
+    SendMessageW(child, WM_KEYDOWN, VK_RIGHT, 0);
+    SendMessageW(child, WM_KEYDOWN, VK_RIGHT, 0);
+    pump(400);
+    expect(state("right x3") == d + 3, "→ で 1 コマずつ進む");
+    SendMessageW(child, WM_KEYDOWN, VK_LEFT, 0);
+    pump(300);
+    expect(state("left") == d + 2, "← で戻る");
+    SendMessageW(child, WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)(short)-240), MAKELPARAM(w / 2, h / 2));
+    pump(300);
+    expect(state("wheel down x2") == d + 4, "ホイールで進む");
+    SendMessageW(child, WM_KEYDOWN, VK_HOME, 0);
+    pump(300);
+    expect(state("home") == 0, "Home で頭へ");
+    // バーの真ん中（絵は 16:9 で真ん中、バーはその下 6 px・太さ 4 px、窓のふち 8 px）
+    {
+        int bw = w - 16, bh = h - 16 - 10;
+        int pw = bw, ph2 = (int)(bw * 9.0 / 16 + 0.5);
+        if (ph2 > bh) { ph2 = bh; pw = (int)(bh * 16.0 / 9 + 0.5); }
+        int y = (h - (ph2 + 10)) / 2 + ph2 + 6 + 2, x = (w - pw) / 2 + pw / 2;
+        PostMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+        PostMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+        pump(800);
+        n = state("click bar middle");
+    }
+    SendMessageW(child, WM_KEYDOWN, VK_SPACE, 0);
+    pump(1000);
+    int e = state("space, +1 s");
+    expect(e > n, "スペースで再生に戻る");
+    snap(host, w, h, base + L"_2.png");
+    RECT small = {0, 0, w / 2, h / 2};
+    ph->SetRect(&small);
+    pump(800);
+    state("smaller");
+    snap(host, w, h, base + L"_3.png");
+    RECT tall = {0, 0, w / 2, h};
+    ph->SetRect(&tall);
+    pump(800);
+    state("tall");
+    snap(host, w, h, base + L"_4.png");
+    ph->SetRect(&rc);
+    pump(800);
+    state("back");
+    t0 = GetTickCount();
+    ph->Unload();
+    printf("Unload %lu ms\n", GetTickCount() - t0);
+    ph->Release();
+    iws->Release();
+    s->Release();
+    DestroyWindow(host);
+    printf("%s\n", fails ? "NG" : "OK");
+    return fails ? 1 : 0;
+}
+
+static int cycle(const wchar_t* dll, const wchar_t* file, int times) {
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"TvppCycleHost";
+    RegisterClassW(&wc);
+    HWND host = CreateWindowExW(0, wc.lpszClassName, L"host", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 800, 600, nullptr, nullptr, wc.hInstance, nullptr);
+    DWORD worst = 0, t_all = GetTickCount();
+    for (int i = 0; i < times; i++) {
+        bool proxy = i % 2 == 1;
+        IPreviewHandler* ph = nullptr;
+        if (FAILED(create_from_dll(dll, CLSID_TvppPreview, IID_Tp_PreviewHandler, (void**)&ph))) { printf("create failed\n"); return 1; }
+        IInitializeWithStream* iws = nullptr;
+        ph->QueryInterface(IID_Tp_InitializeWithStream, (void**)&iws);
+        StreamThread st;
+        IStream* s = nullptr;
+        if (proxy) {
+            if (!st.start(file) || !(s = st.take())) { printf("proxy stream failed\n"); return 1; }
+        } else if (FAILED(SHCreateStreamOnFileEx(file, STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &s))) {
+            printf("stream failed\n");
+            return 1;
+        }
+        iws->Initialize(s, STGM_READ);
+        RECT rc = {0, 0, 300 + (i * 37) % 500, 200 + (i * 53) % 400};
+        ph->SetWindow(host, &rc);
+        ph->DoPreview();
+        pump((i * 71) % 400);
+        if (i % 3 == 0) {
+            RECT r2 = {0, 0, rc.right / 2 + 20, rc.bottom / 2 + 20};
+            ph->SetRect(&r2);
+            pump((i * 29) % 250);
+        }
+        DWORD t0 = GetTickCount();
+        ph->Unload();
+        DWORD dt = GetTickCount() - t0;
+        worst = std::max(worst, dt);
+        ph->Release();
+        iws->Release();
+        s->Release();
+    }
+    printf("%d cycles %lu ms, slowest Unload %lu ms\n", times, GetTickCount() - t_all, worst);
+    DestroyWindow(host);
+    return 0;
+}
+
+// ---------------------------------------------------------------- capi: QuickLook 用の C の関数
+typedef void*(__stdcall* OpenFn)(const wchar_t*);
+typedef void(__stdcall* CloseFn)(void*);
+typedef int(__stdcall* IntFn)(void*);
+typedef double(__stdcall* DblFn)(void*);
+typedef int(__stdcall* CutFn)(void*, int, int*, int*, int*, int*, wchar_t*, int);
+typedef void(__stdcall* SizeFn)(void*, int, int);
+typedef void(__stdcall* FromFn)(void*, int);
+typedef int(__stdcall* FrameFn)(void*, int, int, void*, int, int, int, int*, int*);
+
+static int capi(const wchar_t* dll, const wchar_t* file, const wchar_t* out, int w, int h) {
+    HMODULE m = LoadLibraryW(dll);
+    if (!m) { printf("LoadLibrary failed %lu\n", GetLastError()); return 1; }
+    auto open = (OpenFn)GetProcAddress(m, "TvpOpen");
+    auto close = (CloseFn)GetProcAddress(m, "TvpClose");
+    auto count = (IntFn)GetProcAddress(m, "TvpCount");
+    auto fps = (DblFn)GetProcAddress(m, "TvpFps");
+    auto aspect = (DblFn)GetProcAddress(m, "TvpAspect");
+    auto ncut = (IntFn)GetProcAddress(m, "TvpCutCount");
+    auto cut = (CutFn)GetProcAddress(m, "TvpCut");
+    auto setsize = (SizeFn)GetProcAddress(m, "TvpSetSize");
+    auto from = (FromFn)GetProcAddress(m, "TvpPlayFrom");
+    auto frame = (FrameFn)GetProcAddress(m, "TvpFrame");
+    if (!open || !close || !count || !fps || !aspect || !ncut || !cut || !setsize || !from || !frame) { printf("exports missing\n"); return 1; }
+    DWORD t0 = GetTickCount();
+    void* hd = open(file);
+    if (!hd) { printf("TvpOpen failed\n"); return 1; }
+    int n = count(hd);
+    printf("open %lu ms, %d frames, fps %.2f, aspect %.4f\n", GetTickCount() - t0, n, fps(hd), aspect(hd));
+    setsize(hd, w, h);
+    for (int i = 0; i < ncut(hd); i++) {
+        int s0, f, cw, ch;
+        wchar_t name[64];
+        cut(hd, i, &s0, &f, &cw, &ch, name, 64);
+        printf("  %s start %d frames %d %dx%d\n", u8(name).c_str(), s0, f, cw, ch);
+    }
+    FILE* fo = _wfopen(out, L"wb");
+    if (!fo) { printf("open out failed\n"); close(hd); return 1; }
+    std::vector<uint8_t> buf((size_t)w * h * 4);
+    int late = 0;
+    t0 = GetTickCount();
+    for (int g = 0; g < n; g++) {
+        int ow = 0, oh = 0;
+        int r = frame(hd, g, 0, buf.data(), w * 4, w, h, &ow, &oh);
+        if (r == 0) {
+            late++;
+            r = frame(hd, g, 1, buf.data(), w * 4, w, h, &ow, &oh);
+        }
+        if (r != 1) { printf("frame %d failed (%d)\n", g, r); fclose(fo); close(hd); return 1; }
+        for (int y = 0; y < oh; y++) fwrite(&buf[(size_t)y * w * 4], 1, (size_t)ow * 4, fo);
+        from(hd, g + 1);
+    }
+    printf("%d frames %lu ms, %d not ready\n", n, GetTickCount() - t0, late);
+    fclose(fo);
+    t0 = GetTickCount();
+    close(hd);
+    printf("close %lu ms\n", GetTickCount() - t0);
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int rc = 2;
@@ -253,7 +603,11 @@ int wmain(int argc, wchar_t** argv) {
     else if (mode == L"shell" && argc >= 4) rc = shell(argv[2], argv[3], argc > 4 ? _wtoi(argv[4]) : 256);
     else if (mode == L"preview" && argc >= 5) rc = preview(argv[2], argv[3], argv[4], argc > 5 ? _wtoi(argv[5]) : 800, argc > 6 ? _wtoi(argv[6]) : 600);
     else if (mode == L"refresh" && argc >= 3) rc = refresh(argv[2], argc > 3 ? argv[3] : L"96,256");
-    else printf("usage: direct DLL FILE OUT [size] | shell FILE OUT [size] | preview DLL FILE OUT [w h] | refresh DIR [sizes]\n");
+    else if (mode == L"play" && argc >= 5)
+        rc = play(argv[2], argv[3], argv[4], argc > 6 ? _wtoi(argv[5]) : 960, argc > 6 ? _wtoi(argv[6]) : 600, argc > 7 && std::wstring(argv[7]) == L"proxy");
+    else if (mode == L"capi" && argc >= 7) rc = capi(argv[2], argv[3], argv[4], _wtoi(argv[5]), _wtoi(argv[6]));
+    else if (mode == L"cycle" && argc >= 4) rc = cycle(argv[2], argv[3], argc > 4 ? _wtoi(argv[4]) : 20);
+    else printf("usage: direct DLL FILE OUT [size] | shell FILE OUT [size] | preview DLL FILE OUT [w h] | play DLL FILE OUT [w h] [proxy] | capi DLL FILE OUT w h | cycle DLL FILE [n] | refresh DIR [sizes]\n");
     CoUninitialize();
     return rc;
 }

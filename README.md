@@ -1,11 +1,23 @@
 # TVPthumb
 
-TVPaint 12.1 の .tvpp の中身を、Windows のエクスプローラーと XYplorer のサムネイル・プレビューに表示するシェル拡張です。
+TVPaint 12.1 の .tvpp の中身を、Windows のエクスプローラーと XYplorer のサムネイル・プレビューに表示するシェル拡張です。プレビューと QuickLook では、カットをファイルの順に再生します。
 
-- クリップ（カット）ごとに 1 コマ目をカメラの枠で切り出して並べ、左上にクリップ名を表示します。非表示のクリップは出しません
+- サムネイル: クリップ（カット）ごとに 1 コマ目をカメラの枠で切り出して並べ、左上にクリップ名を表示します。非表示のクリップは出しません
 - 表示中のレイヤーだけを白い紙に重ねます
 - .tvpp には書き込みません。TVPaint の関連付け（開くアプリ・アイコン）も変えません
-- 読むのは各レイヤーの 1 枚目とファイルの一部だけなので、700 MB の .tvpp でも 1 本 0.3 秒ほどで表示します
+- サムネイルで読むのは各レイヤーの 1 枚目とファイルの一部だけなので、700 MB の .tvpp でも 1 本 0.3 秒ほどで表示します
+
+## 再生
+
+エクスプローラーのプレビューウィンドウで .tvpp を選ぶと、表示中のクリップをファイルの順に続けて再生します。最後まで再生すると先頭に戻ります。
+
+- 絵の左上にカット名、下にカットごとに区切ったシークバーを表示します
+- 絵のクリックまたは Space キーで一時停止と再生を切り替え、← → キーまたはマウスホイールで 1 コマずつ移動します。Home キーで先頭に戻ります
+- シークバーをクリック・ドラッグすると、その位置へ移動します
+- カメラの動き（キーの間は等速）、レイヤーの不透明度と表示・非表示、Pre/Post Behavior（Hold・Repeat・Ping-Pong）を反映します。ブレンドモードとエフェクトは反映せず、音声も再生しません
+- 先のコマを複数のスレッドで描きながら再生し、同じ絵になるコマは 1 回だけ描きます
+
+[QuickLook](https://github.com/QL-Win/QuickLook)（QL-Win）用のプラグインも同梱しています。.tvpp を選んで Space キーを押すと、同じように再生します。QuickLook では Space キーと矢印キーを QuickLook が使うため、一時停止は絵のクリック、コマ送りはマウスホイールで操作します。
 
 ## インストール
 
@@ -13,6 +25,7 @@ TVPaint 12.1 の .tvpp の中身を、Windows のエクスプローラーと XYp
 
 - アンインストール: コマンドプロンプトで `install.bat /u`
 - アップデート: 新しい版の `install.bat` を実行すると、古い版は自動でアンインストールされます
+- QuickLook のプラグイン: QuickLook を起動した状態で、エクスプローラーで `QuickLook.Plugin.TvppViewer.qlplugin` を選んで Space キーを押し、[Install] をクリックします。QuickLook を再起動すると有効になります（64 ビット版の QuickLook が必要です）
 - ダウンロードした zip で警告が出るときは、展開する前に zip のプロパティで「許可する」にチェックしてください
 - XYplorer では Configuration | Preview | Thumbnails | Show thumbnails for non-images をオンにします
 
@@ -23,18 +36,21 @@ TVPaint 12.1 の .tvpp の中身を、Windows のエクスプローラーと XYp
 
 ## ビルド
 
-Linux の MinGW-w64 で、64 ビットと 32 ビットの DLL を作ります（Windows では MSYS2 の MinGW でも同じ）。
+Linux の MinGW-w64 で、64 ビットと 32 ビットの DLL を作ります（Windows では MSYS2 の MinGW でも同じ）。QuickLook のプラグイン（.NET Framework 4.6.2、[QuickLook.Common](https://www.nuget.org/packages/QuickLook.Common)）は .NET SDK 8 以降で作ります。
 
 ```sh
-sudo apt-get install g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix libz-mingw-w64-dev
-sh build.sh     # dist に DLL と動作確認用の exe
-sh pack.sh .    # 配布用の zip
+sudo apt-get install g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix libz-mingw-w64-dev dotnet-sdk-8.0
+sh build.sh     # dist に DLL・QuickLook のプラグイン・動作確認用の exe
+sh pack.sh .    # 配布用の zip（.qlplugin も作ります）
 ```
 
 動作確認用の exe:
 
 - `tvpthumb_test_x64.exe shell <.tvpp> <出力.png> 256` エクスプローラーと同じ経路でサムネイルを PNG に書き出す
 - `tvpthumb_test_x64.exe refresh <フォルダー> 96,256` フォルダー内の .tvpp のサムネイルを作り直し、エクスプローラーのキャッシュを更新する
+- `tvpthumb_test_x64.exe play <DLL> <.tvpp> <出力> [幅 高さ] [proxy]` プレビューウィンドウで再生・一時停止・コマ送り・シーク・サイズ変更を試す（`proxy` はファイル名だけを返す IStream を別のスレッドから渡す）
+- `tvpthumb_test_x64.exe capi <DLL> <.tvpp> <出力.raw> <幅> <高さ>` QuickLook のプラグインが使う関数で全コマを書き出す
+- `tvpthumb_test_x64.exe cycle <DLL> <.tvpp> [回数]` プレビューの表示と終了を繰り返す
 
 ## 登録内容
 
@@ -55,4 +71,4 @@ TVPaint Développement の公式ツールではありません。
 
 ## English
 
-TVPthumb is a Windows shell extension that shows thumbnails and previews of TVPaint 12.1 `.tvpp` files in File Explorer and XYplorer. The first frame of each clip is cropped to the camera frame and labeled with the clip name. Download the zip from [Releases](https://github.com/pikoponpoko/tvpthumb/releases), extract it and double-click `install.bat` (per-user, no admin rights). Uninstall with `install.bat /u`. MIT License. Not affiliated with TVPaint Développement.
+TVPthumb is a Windows shell extension that shows thumbnails and previews of TVPaint 12.1 `.tvpp` files in File Explorer and XYplorer. The first frame of each clip is cropped to the camera frame and labeled with the clip name. The preview pane plays the visible clips in file order, with the camera moves; click the picture or press Space to pause, and use the arrow keys or the mouse wheel to step one frame at a time. A plugin for [QuickLook](https://github.com/QL-Win/QuickLook) is included (install it by previewing the `.qlplugin` file in QuickLook). Download the zip from [Releases](https://github.com/pikoponpoko/tvpthumb/releases), extract it and double-click `install.bat` (per-user, no admin rights). Uninstall with `install.bat /u`. MIT License. Not affiliated with TVPaint Développement.

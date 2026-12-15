@@ -1,0 +1,203 @@
+// Windows の読み元（tvpp::Source）: ファイル（同時に読める）と、ほかのスレッドから来た IStream（読む専用のスレッドで 1 本ずつ読む）
+#pragma once
+#include <windows.h>
+#include <objidl.h>
+
+#include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include "tvpp.h"
+
+// ファイルを位置指定で読む（ReadFile + OVERLAPPED の位置。スレッドから同時に読める）
+struct FileSource : tvpp::Source {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    uint64_t sz = 0;
+    ~FileSource() {
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    }
+    // TVPaint が開いている・保存中の .tvpp も読めるように、書き込み・削除も許して開く
+    bool open(const wchar_t* path) {
+        h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER li;
+        if (!GetFileSizeEx(h, &li)) return false;
+        sz = (uint64_t)li.QuadPart;
+        return true;
+    }
+    uint64_t size() override { return sz; }
+    bool read(uint64_t off, void* buf, size_t n) override {
+        uint8_t* p = (uint8_t*)buf;
+        while (n) {
+            OVERLAPPED ov = {};
+            ov.Offset = (DWORD)off;
+            ov.OffsetHigh = (DWORD)(off >> 32);
+            DWORD want = (DWORD)std::min<size_t>(n, 1u << 30), got = 0;
+            if (!ReadFile(h, p, want, &got, &ov) || got == 0) return false;
+            p += got;
+            off += got;
+            n -= got;
+        }
+        return true;
+    }
+};
+
+// エクスプローラーのプレビューに渡される IStream（別のプロセスのストリームのプロキシ）は、受け取ったスレッドでしか呼べない。
+// そこで読む専用のスレッド（MTA）へマーシャルし直し、どのスレッドの読みもそのスレッドに頼んで待つ（読みは 1 本ずつ）。
+// 受け取ったスレッドを通らないので、受け取ったスレッドが待っていても止まらない。
+// 使えるのはプロキシか、どのスレッドからでも呼べる（Free-Threaded Marshaler の）ストリームだけ（usable で確かめる）
+class ComStreamSource : public tvpp::Source {
+public:
+    // 受け取ったスレッドで呼ぶ
+    static bool usable(IStream* s) {
+        static const IID IID_ProxyManager = {0x00000008, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+        static const IID IID_ClientSecurity = {0x0000013d, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+        static const IID IID_Marshal = {0x00000003, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+        static const CLSID CLSID_FreeMarshaler = {0x0000033a, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+        IUnknown* p = nullptr;
+        if (SUCCEEDED(s->QueryInterface(IID_ProxyManager, (void**)&p)) && p) {
+            p->Release();
+            return true;
+        }
+        if (SUCCEEDED(s->QueryInterface(IID_ClientSecurity, (void**)&p)) && p) {
+            p->Release();
+            return true;
+        }
+        IMarshal* m = nullptr;
+        if (SUCCEEDED(s->QueryInterface(IID_Marshal, (void**)&m)) && m) {
+            CLSID c = {};
+            HRESULT hr = m->GetUnmarshalClass(IID_Stream(), s, MSHCTX_INPROC, nullptr, MSHLFLAGS_NORMAL, &c);
+            m->Release();
+            if (SUCCEEDED(hr) && IsEqualGUID(c, CLSID_FreeMarshaler)) return true;
+        }
+        return false;
+    }
+
+    // 受け取ったスレッドで呼ぶ。読む専用のスレッドを立てる
+    bool start(IStream* s) {
+        STATSTG st = {};
+        if (SUCCEEDED(s->Stat(&st, STATFLAG_NONAME))) {
+            sz_ = st.cbSize.QuadPart;
+        } else {
+            LARGE_INTEGER z = {};
+            ULARGE_INTEGER e = {};
+            if (FAILED(s->Seek(z, STREAM_SEEK_END, &e))) return false;
+            sz_ = e.QuadPart;
+        }
+        if (FAILED(CoMarshalInterThreadInterfaceInStream(IID_Stream(), s, &marshaled_))) {
+            marshaled_ = nullptr;
+            return false;
+        }
+        try {
+            th_ = std::thread(&ComStreamSource::run, this);
+        } catch (...) {
+            CoReleaseMarshalData(marshaled_);
+            marshaled_->Release();
+            marshaled_ = nullptr;
+            return false;
+        }
+        std::unique_lock<std::mutex> lk(m_);
+        done_cv_.wait(lk, [this] { return ready_; });
+        return ok_;
+    }
+
+    ~ComStreamSource() {
+        {
+            std::lock_guard<std::mutex> g(m_);
+            quit_ = true;
+            for (Req* r : q_) r->done = true;   // 待っている読みは失敗で返す
+            q_.clear();
+        }
+        cv_.notify_all();
+        done_cv_.notify_all();
+        if (th_.joinable()) th_.join();
+    }
+
+    uint64_t size() override { return sz_; }
+
+    bool read(uint64_t off, void* buf, size_t n) override {
+        Req r;
+        r.off = off;
+        r.buf = buf;
+        r.n = n;
+        std::unique_lock<std::mutex> lk(m_);
+        if (!ok_ || quit_) return false;
+        q_.push_back(&r);
+        cv_.notify_all();
+        done_cv_.wait(lk, [&r] { return r.done; });
+        return r.ok;
+    }
+
+private:
+    struct Req {
+        uint64_t off = 0;
+        void* buf = nullptr;
+        size_t n = 0;
+        bool done = false, ok = false;
+    };
+
+    static const IID& IID_Stream() {
+        static const IID iid = {0x0000000c, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+        return iid;
+    }
+
+    static bool read_stream(IStream* s, uint64_t off, void* buf, size_t n) {
+        LARGE_INTEGER li;
+        li.QuadPart = (LONGLONG)off;
+        if (FAILED(s->Seek(li, STREAM_SEEK_SET, nullptr))) return false;
+        uint8_t* p = (uint8_t*)buf;
+        while (n) {
+            ULONG want = (ULONG)std::min<size_t>(n, 1u << 30), got = 0;
+            HRESULT hr = s->Read(p, want, &got);
+            if (FAILED(hr) || got == 0) return false;
+            p += got;
+            n -= got;
+        }
+        return true;
+    }
+
+    void run() {
+        HRESULT hi = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        IStream* s = nullptr;
+        HRESULT hr = CoGetInterfaceAndReleaseStream(marshaled_, IID_Stream(), (void**)&s);   // marshaled_ はここで放される
+        marshaled_ = nullptr;
+        {
+            std::lock_guard<std::mutex> g(m_);
+            ok_ = SUCCEEDED(hr) && s;
+            ready_ = true;
+        }
+        done_cv_.notify_all();
+        for (;;) {
+            Req* r = nullptr;
+            {
+                std::unique_lock<std::mutex> lk(m_);
+                cv_.wait(lk, [this] { return quit_ || !q_.empty(); });
+                if (quit_) break;
+                r = q_.front();
+                q_.pop_front();
+            }
+            bool ok = s && read_stream(s, r->off, r->buf, r->n);
+            {
+                std::lock_guard<std::mutex> g(m_);
+                r->ok = ok;
+                r->done = true;
+            }
+            done_cv_.notify_all();
+        }
+        if (s) s->Release();
+        if (SUCCEEDED(hi)) CoUninitialize();
+    }
+
+    IStream* marshaled_ = nullptr;
+    uint64_t sz_ = 0;
+    std::thread th_;
+    std::mutex m_;
+    std::condition_variable cv_, done_cv_;
+    std::deque<Req*> q_;
+    bool ready_ = false, ok_ = false, quit_ = false;
+};
