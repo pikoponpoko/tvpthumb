@@ -31,6 +31,23 @@ void preview_attach(HINSTANCE inst) {
 
 void preview_detach(HINSTANCE inst) { UnregisterClassW(WND_CLASS, inst); }
 
+// prevhost.exe（エクスプローラーのプレビューウィンドウ）では IInitializeWithStream を出さない。
+// prevhost.exe に渡されるストリームを窓のスレッドで読むと、読んでいるあいだに Unload などの呼び出しが割り込み、
+// 止まることがあった（GGear で確認）。ストリームが無ければ、シェルはファイルの場所（IInitializeWithItem・IInitializeWithFile）で
+// 初期化するので、ファイルを直接読む
+static bool in_prevhost() {
+    static int v = -1;
+    if (v < 0) {
+        wchar_t exe[MAX_PATH] = L"";
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        const wchar_t* n = exe;
+        for (const wchar_t* p = exe; *p; p++)
+            if (*p == L'\\' || *p == L'/') n = p + 1;
+        v = lstrcmpiW(n, L"prevhost.exe") == 0 ? 1 : 0;
+    }
+    return v == 1;
+}
+
 PreviewHandler::PreviewHandler() {
     InterlockedIncrement(&g_refs);
     QueryPerformanceFrequency(&freq_);
@@ -47,7 +64,7 @@ IFACEMETHODIMP PreviewHandler::QueryInterface(REFIID riid, void** ppv) {
     *ppv = nullptr;
     if (riid == IID_Tp_Unknown || riid == IID_Tp_PreviewHandler) *ppv = static_cast<IPreviewHandler*>(this);
     else if (riid == IID_Tp_PreviewHandlerVisuals) *ppv = static_cast<IPreviewHandlerVisuals*>(this);
-    else if (riid == IID_Tp_InitializeWithStream) *ppv = static_cast<IInitializeWithStream*>(this);
+    else if (riid == IID_Tp_InitializeWithStream && !in_prevhost()) *ppv = static_cast<IInitializeWithStream*>(this);
     else if (riid == IID_Tp_InitializeWithFile) *ppv = static_cast<IInitializeWithFile*>(this);
     else if (riid == IID_Tp_InitializeWithItem) *ppv = static_cast<IInitializeWithItem*>(this);
     else if (riid == IID_Tp_ObjectWithSite) *ppv = static_cast<IObjectWithSite*>(this);

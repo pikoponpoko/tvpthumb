@@ -38,14 +38,32 @@ $results = New-Object System.Collections.Generic.List[string]
 "TVPthumb check $(Get-Date -Format s)`r`nzip: $Zip`r`ntvpp: $Tvpp ($([math]::Round((Get-Item -LiteralPath $Tvpp).Length / 1MB)) MB)`r`n" | Set-Content -Encoding UTF8 $log
 $ErrorActionPreference = 'Continue'   # ここからは外のコマンドの標準エラーで止めない
 
-function Step([string]$name, [string]$exe, [string[]]$a) {
+# 動作確認用の exe を流す。$timeout 秒で終わらなければ止めて NG（timeout）にする
+function Step([string]$name, [string]$exe, [string[]]$a, [int]$timeout = 180) {
     "===== $name" | Add-Content -Encoding UTF8 $log
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $out = & $exe @a 2>&1 | Out-String
-    $rc = $LASTEXITCODE
-    $out.TrimEnd() | Add-Content -Encoding UTF8 $log
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = ($a | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $p = [Diagnostics.Process]::Start($psi)
+    $o = $p.StandardOutput.ReadToEndAsync()
+    $e = $p.StandardError.ReadToEndAsync()
+    if ($p.WaitForExit($timeout * 1000)) {
+        $p.WaitForExit()
+        $rc = $p.ExitCode
+    } else {
+        try { $p.Kill() } catch { }
+        $p.WaitForExit()
+        $rc = 'timeout'
+    }
+    ($o.Result + $e.Result).TrimEnd() | Add-Content -Encoding UTF8 $log
     "(exit $rc, $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s)`r`n" | Add-Content -Encoding UTF8 $log
-    $results.Add(('{0,-24} {1}' -f $name, $(if ($rc -eq 0) { 'OK' } else { "NG (exit $rc)" })))
+    $results.Add(('{0,-24} {1}' -f $name, $(if ($rc -eq 0) { 'OK' } elseif ($rc -eq 'timeout') { "NG (no answer in $timeout s, stopped)" } else { "NG (exit $rc)" })))
 }
 
 foreach ($f in "$dir\tvpthumb_x64.dll", "$dir\tvpthumb_x86.dll", $t64, $t86) {
@@ -82,20 +100,43 @@ if ($Install) {
     Step 'x86 play (prevhost)' $t86 @('play', '-', $Tvpp, "$shots\host86", '960', '600', 'host')
     Step 'thumbnail (shell)' $t64 @('shell', $Tvpp, "$shots\thumb.png", '256')
 
-    # エクスプローラーのプレビューウィンドウ: .tvpp を選んだ窓を開き、出ているプレビューの状態を 2 回読む
+    # エクスプローラーのプレビューウィンドウ: .tvpp を選んだ窓を開き、その窓のプレビューの状態を 2 回読む。
+    # 続けて同じフォルダーのいちばん小さい .tvpp を選び直し（前のプレビューの Unload が戻らないと、次のプレビューが出ない）、もう一度読む
     $sh = New-Object -ComObject Shell.Application
     $before = @($sh.Windows() | ForEach-Object { try { $_.HWND } catch { } })
     Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList ('/select,"' + $Tvpp + '"')
     Start-Sleep -Seconds 10
-    "===== explorer preview pane" | Add-Content -Encoding UTF8 $log
-    $out = & $t64 probe 3 2>&1 | Out-String
-    $rc = $LASTEXITCODE
-    $out.TrimEnd() | Add-Content -Encoding UTF8 $log
-    $playing = ($out -match 'after 3 s\s+frame\s+\d+ playing')
-    $results.Add(('{0,-24} {1}' -f 'explorer preview', $(if ($rc -eq 0 -and $playing) { 'OK (playing)' } elseif ($out -match 'no preview window') { 'CHECK (preview pane closed?)' } else { "NG (exit $rc)" })))
-    foreach ($w in @($sh.Windows())) {
-        try { if ($before -notcontains $w.HWND) { $w.Quit() } } catch { }
+    $win = $null
+    foreach ($w in @($sh.Windows())) { try { if ($before -notcontains $w.HWND) { $win = $w } } catch { } }
+    function ExplorerProbe([string]$name) {
+        "===== $name" | Add-Content -Encoding UTF8 $log
+        $out = & $t64 probe 3 ([string][int64]$win.HWND) 2>&1 | Out-String
+        $rc = $LASTEXITCODE
+        $out.TrimEnd() | Add-Content -Encoding UTF8 $log
+        '' | Add-Content -Encoding UTF8 $log
+        $playing = ($out -match 'after 3 s\s+frame\s+\d+ playing')
+        $results.Add(('{0,-24} {1}' -f $name, $(if ($rc -eq 0 -and $playing) { 'OK (playing)' } elseif ($out -match 'no preview window') { 'CHECK (no preview: pane closed?)' } else { "NG (exit $rc)" })))
     }
+    if (-not $win) {
+        $results.Add('explorer preview         NG (window not found)')
+    } else {
+        ExplorerProbe 'explorer preview'
+        $other = Get-ChildItem -LiteralPath (Split-Path -Parent $Tvpp) -File | Where-Object { $_.Extension -eq '.tvpp' -and $_.FullName -ne $Tvpp } | Sort-Object Length | Select-Object -First 1
+        if ($other) {
+            "switch to: $($other.Name) ($([math]::Round($other.Length / 1MB)) MB)" | Add-Content -Encoding UTF8 $log
+            try {
+                $win.Document.SelectItem($win.Document.Folder.ParseName($other.Name), 29)   # 選ぶ・ほかを外す・見える所へ・フォーカス
+                Start-Sleep -Seconds 8
+                ExplorerProbe 'explorer switch'
+            } catch {
+                $results.Add("explorer switch          NG ($($_.Exception.Message))")
+            }
+        }
+        try { $win.Quit() } catch { }
+    }
+    Start-Sleep -Seconds 3
+    $ph = @(Get-Process -Name prevhost -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $([math]::Round($_.CPU, 1))s" })
+    "prevhost.exe after closing: $($ph -join ', ')" | Add-Content -Encoding UTF8 $log
     '' | Add-Content -Encoding UTF8 $log
 }
 

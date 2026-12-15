@@ -2,14 +2,15 @@
 //   tvpthumb_test direct DLL FILE.tvpp OUT.png [大きさ]   DLL を直接読んでサムネイルを作る
 //   tvpthumb_test shell FILE.tvpp OUT.png [大きさ]        登録済みのシェル（エクスプローラーと同じ道）でサムネイルを取る
 //   tvpthumb_test preview DLL FILE.tvpp OUT.png [幅 高さ]  プレビューの窓を作って描かれた絵を撮る
-//   tvpthumb_test play DLL FILE.tvpp OUT [幅 高さ] [file|proxy|local|path|item|host]
+//   tvpthumb_test play DLL FILE.tvpp OUT [幅 高さ] [file|proxy|local|path|item|auto|host]
 //                                                    プレビューの窓で再生・一時停止・コマ送り・移動・大きさの変更を試す（途中の画面を OUT_n.png に）。
 //                                                    file: SHCreateStreamOnFileEx のストリームを渡す（決めないときはこれ）
 //                                                    proxy: ファイル名だけを返す IStream を別のスレッドから渡す（プロキシ）
 //                                                    local: ファイル名だけを返す IStream を同じスレッドで渡す（窓のスレッドで読む形）
 //                                                    path: IInitializeWithFile でパスを渡す / item: IInitializeWithItem でシェルの項目を渡す
-//                                                    host: 登録済みのプレビューを prevhost.exe で動かす（エクスプローラーと同じ道。DLL は使わない）
-//   tvpthumb_test probe [秒]                          いま開いているプレビュー（エクスプローラーなど）を探し、出しているコマを秒の間をあけて 2 回読む
+//                                                    auto: シェルと同じく、使える初期化方法をストリーム → 項目 → パスの順に選ぶ
+//                                                    host: 登録済みのプレビューを prevhost.exe で動かし、auto で渡す（エクスプローラーと同じ道。DLL は使わない）
+//   tvpthumb_test probe [秒 [窓]]                     いま開いているプレビュー（エクスプローラーなど）を探し、出しているコマを秒の間をあけて 2 回読む（窓: その窓の中だけ、10 進の HWND）
 //   tvpthumb_test capi DLL FILE.tvpp OUT.raw 幅 高さ        QuickLook 用の C の関数で全コマを描き、BGRA を続けて書く
 //   tvpthumb_test cycle DLL FILE.tvpp [回数]                 プレビューを出してすぐ閉じるのを繰り返す（ファイルを次々に選ぶとき。file・proxy・local を順に）
 //   tvpthumb_test refresh フォルダー [大きさ,…]            フォルダーの .tvpp のサムネイルを作り直してシェルのキャッシュに入れ直す（.tvpp には触らない）
@@ -522,8 +523,23 @@ struct Given {
     }
 };
 
-static bool give(IPreviewHandler* ph, const wchar_t* file, const std::wstring& how, Given& g) {
+static bool give(IPreviewHandler* ph, const wchar_t* file, std::wstring how, Given& g) {
     HRESULT hr;
+    if (how == L"auto") {
+        // シェルと同じく、使える初期化方法を IInitializeWithStream → IInitializeWithItem → IInitializeWithFile の順に選ぶ
+        static const IID* order[] = {&IID_Tp_InitializeWithStream, &IID_Tp_InitializeWithItem, &IID_Tp_InitializeWithFile};
+        static const wchar_t* names[] = {L"file", L"item", L"path"};
+        how.clear();
+        for (int i = 0; i < 3 && how.empty(); i++) {
+            IUnknown* u = nullptr;
+            if (SUCCEEDED(ph->QueryInterface(*order[i], (void**)&u)) && u) {
+                u->Release();
+                how = names[i];
+            }
+        }
+        if (how.empty()) { printf("no initialize interface\n"); return false; }
+        printf("initialize: %s\n", how == L"file" ? "stream" : how == L"item" ? "item" : "file path");
+    }
     if (how == L"path") {
         IInitializeWithFile* iwf = nullptr;
         if (FAILED(hr = ph->QueryInterface(IID_Tp_InitializeWithFile, (void**)&iwf))) { printf("QI file %08lx\n", hr); return false; }
@@ -574,7 +590,7 @@ static int play(const wchar_t* dll, const wchar_t* file, const wchar_t* out, int
                      : create_from_dll(dll, CLSID_TvppPreview, IID_Tp_PreviewHandler, (void**)&ph);
     if (FAILED(hr)) { printf("create %08lx\n", hr); return 1; }
     Given given;
-    if (!give(ph, file, oop ? L"file" : how, given)) return 1;
+    if (!give(ph, file, oop ? L"auto" : how, given)) return 1;
     IPreviewHandlerVisuals* vis = nullptr;
     if (SUCCEEDED(ph->QueryInterface(IID_Tp_PreviewHandlerVisuals, (void**)&vis))) {
         vis->SetBackgroundColor(RGB(32, 32, 32));
@@ -715,9 +731,10 @@ static BOOL CALLBACK find_top(HWND h, LPARAM lp) {
     return TRUE;
 }
 
-static int probe(int secs) {
+static int probe(int secs, HWND top) {
     std::vector<HWND> found;
-    EnumWindows(find_top, (LPARAM)&found);
+    if (top) EnumChildWindows(top, find_child, (LPARAM)&found);   // その窓の中だけ
+    else EnumWindows(find_top, (LPARAM)&found);
     if (found.empty()) { printf("no preview window\n"); return 1; }
     int bad = 0;
     for (HWND h : found) {
@@ -820,10 +837,10 @@ int wmain(int argc, wchar_t** argv) {
     else if (mode == L"refresh" && argc >= 3) rc = refresh(argv[2], argc > 3 ? argv[3] : L"96,256");
     else if (mode == L"play" && argc >= 5)
         rc = play(argv[2], argv[3], argv[4], argc > 6 ? _wtoi(argv[5]) : 960, argc > 6 ? _wtoi(argv[6]) : 600, argc > 7 ? argv[7] : L"");
-    else if (mode == L"probe") rc = probe(argc > 2 ? std::max(1, _wtoi(argv[2])) : 2);
+    else if (mode == L"probe") rc = probe(argc > 2 ? std::max(1, _wtoi(argv[2])) : 2, argc > 3 ? (HWND)(INT_PTR)_wtoi64(argv[3]) : nullptr);
     else if (mode == L"capi" && argc >= 7) rc = capi(argv[2], argv[3], argv[4], _wtoi(argv[5]), _wtoi(argv[6]));
     else if (mode == L"cycle" && argc >= 4) rc = cycle(argv[2], argv[3], argc > 4 ? _wtoi(argv[4]) : 20);
-    else printf("usage: direct DLL FILE OUT [size] | shell FILE OUT [size] | preview DLL FILE OUT [w h] | play DLL FILE OUT [w h] [file|proxy|local|path|item|host] | probe [secs] | capi DLL FILE OUT w h | cycle DLL FILE [n] | refresh DIR [sizes] | menu DLL VERB FILE...\n");
+    else printf("usage: direct DLL FILE OUT [size] | shell FILE OUT [size] | preview DLL FILE OUT [w h] | play DLL FILE OUT [w h] [file|proxy|local|path|item|auto|host] | probe [secs [hwnd]] | capi DLL FILE OUT w h | cycle DLL FILE [n] | refresh DIR [sizes] | menu DLL VERB FILE...\n");
     CoUninitialize();
     return rc;
 }

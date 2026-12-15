@@ -65,8 +65,9 @@ sh pack.sh .    # 配布用の zip（.qlplugin も作ります）
   - `proxy`: ファイル名だけを返す IStream を別のスレッドから渡す（プロキシ）
   - `local`: ファイル名だけを返す IStream を同じスレッドで渡す（プレビューウィンドウのスレッドで読む形になる）
   - `path`・`item`: `IInitializeWithFile`・`IInitializeWithItem` でパスを渡す
-  - `host`: インストール済みのハンドラーをエクスプローラーと同じ prevhost.exe で起動する（DLL の指定は使わず、prevhost.exe が読み込んだ DLL のパスを表示する）
-- `tvpthumb_test_x64.exe probe [秒]` 表示中のプレビューウィンドウを探し、表示中のコマ・再生中かどうか・読み込み方・読み込まれている DLL を表示する
+  - `auto`: シェルと同じく、使える初期化方法を IInitializeWithStream → IInitializeWithItem → IInitializeWithFile の順に選ぶ
+  - `host`: インストール済みのハンドラーをエクスプローラーと同じ prevhost.exe で起動し、`auto` で渡す（DLL の指定は使わず、prevhost.exe が読み込んだ DLL のパスを表示する）
+- `tvpthumb_test_x64.exe probe [秒 [HWND]]` 表示中のプレビューウィンドウ（HWND を指定したときはその窓の中だけ）を探し、表示中のコマ・再生中かどうか・読み込み方・読み込まれている DLL を表示する
 - `tvpthumb_test_x64.exe capi <DLL> <.tvpp> <出力.raw> <幅> <高さ>` QuickLook のプラグインが使う関数で全コマを書き出す
 - `tvpthumb_test_x64.exe cycle <DLL> <.tvpp> [回数]` プレビューの表示と終了を繰り返す
 - `test/check.ps1 -Tvpp <.tvpp> [-Work <フォルダー>] [-Install] [-QuickLook]` 上の確認を配布用の zip でまとめて実行し、結果を `check_log.txt` に書き出す（`-Install` はインストールして prevhost.exe での再生・エクスプローラーのプレビューウィンドウ・サムネイルも、`-QuickLook` は QuickLook のプラグインも確認する）
@@ -76,7 +77,7 @@ sh pack.sh .    # 配布用の zip（.qlplugin も作ります）
 すべて `HKCU\Software\Classes` に登録します。
 
 - サムネイル: IThumbnailProvider `{9C5606CB-DAF2-4D14-BD87-2A3E2889D9CD}`（ラベルをファイルの場所で引くため IInitializeWithItem で初期化し、`DisableProcessIsolation`=1）
-- プレビュー: IPreviewHandler `{03FD1E89-03A8-4A83-BB1D-51369358DCDA}`（prevhost.exe で動作。パスが分かればファイルを直接読み、分からなければ渡された IStream を、プロキシならそのまま別のスレッドから、それ以外はプレビューウィンドウのスレッドで読む）
+- プレビュー: IPreviewHandler `{03FD1E89-03A8-4A83-BB1D-51369358DCDA}`（prevhost.exe では IInitializeWithStream を出さず、シェルから受け取ったパスでファイルを直接読む。ほかのホストで IStream を受け取ったときは、プロキシなら別のスレッドから、それ以外はプレビューウィンドウのスレッドで読む）
 - ラベルのメニュー: IContextMenu `{76923FD5-51FD-4EFF-807B-473EDB6D5936}`（`SystemFileAssociations\.tvpp\ShellEx\ContextMenuHandlers\TVPthumbLabel`）
 - `.tvpp\ShellEx`、`HKCU\Software\Microsoft\Windows\CurrentVersion\PreviewHandlers`
 - `.tvpp` と `SystemFileAssociations\.tvpp` に `Treatment`=0・`TypeOverlay`=""（影とアプリのアイコンを重ねない）

@@ -296,6 +296,12 @@ private:
     };
 
     void run(bool all) {
+        if (running_) return;   // 読んでいるあいだに割り込まれたとき（同じストリームを入れ子で読まない）
+        running_ = true;
+        struct Done {
+            bool& f;
+            ~Done() { f = false; }
+        } done{running_};
         for (;;) {
             Req* r = nullptr;
             {
@@ -346,6 +352,7 @@ private:
     std::condition_variable cv_;
     std::deque<Req*> q_;
     bool posted_ = false, closed_ = false;
+    bool running_ = false;   // run() の中（受け取ったスレッドだけが触る）
     static const int SLICE_MS = 8;   // tick（約 10〜16 ms）ごとに窓のスレッドが読みに使ってよい時間
     std::chrono::steady_clock::time_point slice_ = std::chrono::steady_clock::now();
 };
