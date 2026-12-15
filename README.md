@@ -34,7 +34,7 @@ TVPaint 12.1 の .tvpp の中身を、Windows のエクスプローラーと XYp
 
 [Releases](https://github.com/pikoponpoko/tvpthumb/releases) から zip をダウンロードして展開し、`install.bat` をダブルクリックします。管理者権限は不要で、使っている Windows ユーザーだけにインストールされます。
 
-- アンインストール: コマンドプロンプトで `install.bat /u`
+- アンインストール: コマンドプロンプトで `install.bat /u`。QuickLook のプラグインは、QuickLook を終了してから `%APPDATA%\pooi.moe\QuickLook\QuickLook.Plugin\QuickLook.Plugin.TvppViewer` フォルダーを削除します
 - アップデート: 新しい版の `install.bat` を実行すると、古い版は自動でアンインストールされます
 - QuickLook のプラグイン: QuickLook を起動した状態で、エクスプローラーで `QuickLook.Plugin.TvppViewer.qlplugin` を選んで Space キーを押し、[Install] をクリックします。QuickLook を再起動すると有効になります（64 ビット版の QuickLook が必要です）
 - ダウンロードした zip で警告が出るときは、展開する前に zip のプロパティで「許可する」にチェックしてください
@@ -60,9 +60,11 @@ sh pack.sh .    # 配布用の zip（.qlplugin も作ります）
 - `tvpthumb_test_x64.exe shell <.tvpp> <出力.png> 256` エクスプローラーと同じ経路でサムネイルを PNG に書き出す
 - `tvpthumb_test_x64.exe refresh <フォルダー> 96,256` フォルダー内の .tvpp のサムネイルを作り直し、エクスプローラーのキャッシュを更新する
 - `tvpthumb_test_x64.exe menu <DLL> <red|…|gray|none|list> <.tvpp>…` ラベルのメニューを登録せずに呼び出す
-- `tvpthumb_test_x64.exe play <DLL> <.tvpp> <出力> [幅 高さ] [proxy]` プレビューウィンドウで再生・一時停止・コマ送り・シーク・サイズ変更を試す（`proxy` はファイル名だけを返す IStream を別のスレッドから渡す）
+- `tvpthumb_test_x64.exe play <DLL> <.tvpp> <出力> [幅 高さ] [proxy|host]` プレビューウィンドウで再生・一時停止・コマ送り・シーク・サイズ変更を試す（`proxy` はファイル名だけを返す IStream を別のスレッドから渡す。`host` はインストール済みのハンドラーをエクスプローラーと同じ prevhost.exe で起動し、DLL の指定は使わない）
+- `tvpthumb_test_x64.exe probe [秒]` 表示中のプレビューウィンドウを探し、表示中のコマ・再生中かどうか・読み込み方を表示する
 - `tvpthumb_test_x64.exe capi <DLL> <.tvpp> <出力.raw> <幅> <高さ>` QuickLook のプラグインが使う関数で全コマを書き出す
 - `tvpthumb_test_x64.exe cycle <DLL> <.tvpp> [回数]` プレビューの表示と終了を繰り返す
+- `test/check.ps1 -Tvpp <.tvpp> [-Work <フォルダー>] [-Install] [-QuickLook]` 上の確認を配布用の zip でまとめて実行し、結果を `check_log.txt` に書き出す（`-Install` はインストールして prevhost.exe での再生とサムネイルも、`-QuickLook` は QuickLook のプラグインも確認する）
 
 ## 登録内容
 

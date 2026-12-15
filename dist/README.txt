@@ -42,7 +42,7 @@ QuickLook（QL-Win）用のプラグインを同梱しています。.tvpp を�
 
 ■ アンインストール
 コマンドプロンプトで install.bat /u を実行します。
-- QuickLook のプラグインは、QuickLook を終了してから %APPDATA%\pooi.moe\QuickLook\QuickLook.Plugin\QuickLook.Plugin.TvppViewer フォルダーを削除します
+- QuickLook のプラグインは、QuickLook を終了してから %APPDATA%\pooi.moe\QuickLook\QuickLook.Plugin\QuickLook.Plugin.TvppViewer フォルダーを削除します（ポータブル版は QuickLook のフォルダー内の UserData\QuickLook.Plugin\QuickLook.Plugin.TvppViewer）
 
 ■ アップデート
 新しい版の install.bat を実行すると、古い版は自動でアンインストールされます。
