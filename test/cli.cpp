@@ -1,5 +1,8 @@
-// 動作確認用: .tvpp のクリップの一覧と、並べた絵（字なし）を PNG に書く。Linux でも Windows でも動く
-//   tvpthumb_cli FILE.tvpp OUT.png [大きさ=512]
+// 動作確認用（Linux でも Windows でも動く）
+//   tvpthumb_cli FILE.tvpp OUT.png [大きさ=512]   クリップの一覧と、並べた絵（字なし）を PNG に書く
+//   tvpthumb_cli frames FILE.tvpp 幅 高さ          表示のクリップの全コマを順に描き、BGRA を標準出力へ（ffmpeg -f rawvideo で見る）
+//   tvpthumb_cli play FILE.tvpp 幅 高さ [回数=1]    再生と同じ道（先読みのスレッド）で全コマを取り、BGRA を標準出力へ
+#include "../src/play.h"
 #include "../src/tvpp.h"
 
 #include <zlib.h>
@@ -8,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 struct FileSource : tvpp::Source {
@@ -73,7 +78,82 @@ static bool write_png(const char* path, const uint8_t* bgra, int w, int h) {
     return true;
 }
 
+static int frames(const char* path, int w, int h) {
+    FILE* f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "open failed\n"); return 1; }
+    FileSource src(f);
+    tvpp::Project p;
+    std::string err;
+    if (!tvpp::parse(src, p, &err)) { fprintf(stderr, "parse: %s\n", err.c_str()); return 1; }
+    std::vector<uint8_t> img((size_t)w * h * 4);
+    auto t0 = std::chrono::steady_clock::now();
+    int n = 0;
+    for (auto& c : p.clips) {
+        if (c.hidden) continue;
+        auto c0 = std::chrono::steady_clock::now();
+        for (int k = 0; k < c.frames; k++) {
+            if (!tvpp::render_frame(src, p, c, k, img.data(), w, h, w * 4, &err)) { fprintf(stderr, "render: %s\n", err.c_str()); return 1; }
+            fwrite(img.data(), 1, img.size(), stdout);
+            n++;
+        }
+        fprintf(stderr, "%s %d frames %.0f ms\n", tvpp::utf8(c.name).c_str(), c.frames,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count());
+    }
+    fprintf(stderr, "%d frames %.0f ms\n", n, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return 0;
+}
+
+// 先読みのスレッドが同時に読むので、読みごとに開き直さず pread 相当で読む
+struct PFileSource : tvpp::Source {
+    FILE* f;
+    uint64_t sz;
+    std::mutex m;
+    explicit PFileSource(FILE* f_) : f(f_) {
+        fseeko(f, 0, SEEK_END);
+        sz = (uint64_t)ftello(f);
+    }
+    ~PFileSource() { fclose(f); }
+    uint64_t size() override { return sz; }
+    bool read(uint64_t off, void* buf, size_t n) override {
+        std::lock_guard<std::mutex> g(m);
+        if (fseeko(f, (off_t)off, SEEK_SET) != 0) return false;
+        return fread(buf, 1, n, f) == n;
+    }
+};
+
+static int play(const char* path, int w, int h, int loops) {
+    FILE* f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "open failed\n"); return 1; }
+    auto t0 = std::chrono::steady_clock::now();
+    tvpp::Player pl(std::unique_ptr<tvpp::Source>(new PFileSource(f)), false);
+    std::string err;
+    if (!pl.open(&err)) { fprintf(stderr, "open: %s\n", err.c_str()); return 1; }
+    pl.set_size(w, h);
+    auto ms = [&]() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+    fprintf(stderr, "open %.0f ms, %d frames, %zu cuts, fps %.2f\n", ms(), pl.count(), pl.cuts().size(), pl.fps());
+    std::vector<uint8_t> out((size_t)w * h * 4);
+    for (int loop = 0; loop < loops; loop++) {
+        double l0 = ms();
+        int waited = 0;
+        for (int g = 0; g < pl.count(); g++) {
+            pl.play_from(g);
+            auto fr = pl.get(g, false);
+            if (!fr) { waited++; fr = pl.get(g, true); }
+            if (!fr) { fprintf(stderr, "frame %d failed\n", g); return 1; }
+            if (g == 0 && loop == 0) fprintf(stderr, "first frame %.0f ms\n", ms());
+            // 枠の大きさがカットで違うときは左上に置く
+            std::fill(out.begin(), out.end(), 0);
+            for (int y = 0; y < fr->h && y < h; y++) memcpy(&out[(size_t)y * w * 4], &fr->px[(size_t)y * fr->w * 4], (size_t)std::min(w, fr->w) * 4);
+            if (loop == 0) fwrite(out.data(), 1, out.size(), stdout);
+        }
+        fprintf(stderr, "loop %d: %.0f ms, not ready %d of %d\n", loop, ms() - l0, waited, pl.count());
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc >= 5 && strcmp(argv[1], "frames") == 0) return frames(argv[2], atoi(argv[3]), atoi(argv[4]));
+    if (argc >= 5 && strcmp(argv[1], "play") == 0) return play(argv[2], atoi(argv[3]), atoi(argv[4]), argc > 5 ? atoi(argv[5]) : 1);
     if (argc < 3) {
         fprintf(stderr, "usage: %s FILE.tvpp OUT.png [size]\n", argv[0]);
         return 2;
@@ -93,8 +173,12 @@ int main(int argc, char** argv) {
         printf("clip %s hidden=%d frames=%d cam=%d (%.1f,%.1f z%.3f %gx%g)\n", tvpp::utf8(c.name).c_str(), c.hidden, c.frames,
                c.cam.ok, c.cam.x, c.cam.y, c.cam.zoom, c.cam.w, c.cam.h);
         for (auto& l : c.layers)
-            printf("   layer %-24s draw=%d hid=%d op=%3d first=%d last=%d pre=%d post=%d images=%d img0=%llu/%u\n", l.name.c_str(), l.drawable,
-                   l.hidden, l.opacity, l.first, l.last, l.pre, l.post, l.images, (unsigned long long)l.img0, l.img0_size);
+        {
+            int same = 0;
+            for (auto& im : l.images) same += im.same;
+            printf("   layer %-24s draw=%d hid=%d op=%3d first=%d last=%d pre=%d post=%d images=%zu same=%d\n", l.name.c_str(), l.drawable,
+                   l.hidden, l.opacity, l.first, l.last, l.pre, l.post, l.images.size(), same);
+        }
         if (!c.hidden) vis.push_back(&c);
     }
     double aspect = vis.empty() || !vis[0]->cam.ok ? (double)p.width / p.height : vis[0]->cam.w / vis[0]->cam.h;

@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- QuickLook（QL-Win）で .tvpp を再生するプラグイン。XAML を使わないので UseWPF なしで WPF の参照だけを足す（Linux の dotnet build でも組める） -->
+    <PropertyGroup>
+        <OutputType>Library</OutputType>
+        <TargetFramework>net462</TargetFramework>
+        <AssemblyName>QuickLook.Plugin.TvppViewer</AssemblyName>
+        <RootNamespace>QuickLook.Plugin.TvppViewer</RootNamespace>
+        <LangVersion>latest</LangVersion>
+        <PlatformTarget>AnyCPU</PlatformTarget>
+        <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+        <GenerateDocumentationFile>false</GenerateDocumentationFile>
+        <Deterministic>true</Deterministic>
+        <DebugType>none</DebugType>
+        <Version>1.2.0</Version>
+        <Product>TVPthumb</Product>
+        <Copyright>Copyright (c) 2026 pikoponpoko</Copyright>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Reference Include="PresentationCore" />
+        <Reference Include="PresentationFramework" />
+        <Reference Include="WindowsBase" />
+        <Reference Include="System.Xaml" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+        <!-- QuickLook 本体が持っているので、プラグインには入れない -->
+        <PackageReference Include="QuickLook.Common" Version="4.5.0" ExcludeAssets="runtime" PrivateAssets="all" />
+    </ItemGroup>
+
+</Project>

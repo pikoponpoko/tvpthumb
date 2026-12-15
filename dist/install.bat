@@ -3,7 +3,7 @@ setlocal
 rem TVPthumb: thumbnails and the preview pane for TVPaint .tvpp files (Explorer, XYplorer). Per user, no admin.
 rem   install.bat      install or update (older versions are unregistered and removed)
 rem   install.bat /u   uninstall
-set "VER=1.1.0"
+set "VER=1.2.0"
 set "SRC=%~dp0"
 set "BASE=%LOCALAPPDATA%\tvpthumb"
 set "DST=%BASE%\%VER%"
@@ -19,10 +19,11 @@ if not exist "%SRC%tvpthumb_x64.dll" goto missing
 if not exist "%SRC%tvpthumb_x86.dll" goto missing
 call :others :unreg
 if not exist "%DST%" mkdir "%DST%"
-copy /y "%SRC%tvpthumb_x64.dll" "%DST%\tvpthumb_x64.dll" >nul 2>&1
-copy /y "%SRC%tvpthumb_x86.dll" "%DST%\tvpthumb_x86.dll" >nul 2>&1
-if not exist "%DST%\tvpthumb_x64.dll" goto copyfail
-if not exist "%DST%\tvpthumb_x86.dll" goto copyfail
+del /f /q "%DST%\*.old" >nul 2>&1
+call :put tvpthumb_x64.dll
+if errorlevel 1 goto copyfail
+call :put tvpthumb_x86.dll
+if errorlevel 1 goto copyfail
 rem 32-bit first, 64-bit last (Explorer is 64-bit)
 if not exist "%R32%" goto reg64
 "%R32%" /s "%DST%\tvpthumb_x86.dll"
@@ -59,6 +60,14 @@ goto done
 :done
 if defined DBL timeout /t 30
 exit /b %RC%
+
+rem call :put NAME  copies NAME into %DST% and compares it. A DLL in use (loaded by Explorer) is renamed aside first.
+:put
+if exist "%DST%\%~1" del /f /q "%DST%\%~1" >nul 2>&1
+if exist "%DST%\%~1" move /y "%DST%\%~1" "%DST%\%~1.%RANDOM%.old" >nul 2>&1
+copy /y "%SRC%%~1" "%DST%\%~1" >nul 2>&1
+fc /b "%SRC%%~1" "%DST%\%~1" >nul 2>&1
+exit /b %errorlevel%
 
 rem call :others :label  runs :label "<folder>" for each version folder except %VER%
 :others
