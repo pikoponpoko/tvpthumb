@@ -1,4 +1,4 @@
-# tvpthumb
+# TVPthumb
 
 TVPaint 12.1 の .tvpp の中身を、Windows のエクスプローラーと XYplorer のサムネイル・プレビューに表示するシェル拡張です。
 
@@ -55,4 +55,4 @@ TVPaint Développement の公式ツールではありません。
 
 ## English
 
-tvpthumb is a Windows shell extension that shows thumbnails and previews of TVPaint 12.1 `.tvpp` files in File Explorer and XYplorer. The first frame of each clip is cropped to the camera frame and labeled with the clip name. Download the zip from [Releases](https://github.com/pikoponpoko/tvpthumb/releases), extract it and double-click `install.bat` (per-user, no admin rights). Uninstall with `install.bat /u`. MIT License. Not affiliated with TVPaint Développement.
+TVPthumb is a Windows shell extension that shows thumbnails and previews of TVPaint 12.1 `.tvpp` files in File Explorer and XYplorer. The first frame of each clip is cropped to the camera frame and labeled with the clip name. Download the zip from [Releases](https://github.com/pikoponpoko/tvpthumb/releases), extract it and double-click `install.bat` (per-user, no admin rights). Uninstall with `install.bat /u`. MIT License. Not affiliated with TVPaint Développement.

@@ -1,4 +1,4 @@
-tvpthumb
+TVPthumb
 
 MIT License
 
@@ -23,7 +23,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-tvpthumb includes the following third-party software (statically linked).
+TVPthumb includes the following third-party software (statically linked).
 
 ------------------------------------------------------------------------
 zlib
