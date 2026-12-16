@@ -2,7 +2,7 @@
 
 TVPaint 12.1 の .tvpp の中身を、Windows のエクスプローラーと XYplorer のサムネイル・プレビューに表示するシェル拡張です。プレビューと QuickLook では、カットをファイルの順に再生します。
 
-- サムネイル: クリップ（カット）ごとに 1 コマ目をカメラの枠で切り出して並べ、左上にクリップ名を表示します。非表示のクリップは出しません
+- サムネイル: クリップ（カット）ごとに 1 コマ目をカメラの枠で切り出して並べ、左上にクリップ名を表示します。非表示のクリップは表示しません
 - 表示中のレイヤーだけを白い紙に重ねます
 - .tvpp には書き込みません。TVPaint の関連付け（開くアプリ・アイコン）も変えません
 - サムネイルで読むのは各レイヤーの 1 枚目とファイルの一部だけなので、700 MB の .tvpp でも 1 本 0.3 秒ほどで表示します
@@ -26,7 +26,7 @@ TVPaint 12.1 の .tvpp の中身を、Windows のエクスプローラーと XYp
 - 7 色（赤・オレンジ・黄・緑・青・紫・グレー）から選べます。複数のファイルをまとめて選択しても付けられます
 - 外すときは［ラベル］>［ラベルを外す］を選びます
 - Windows 11 のエクスプローラーでは［その他のオプションを確認］（Shift+F10）の中に表示されます。XYplorer では右クリックメニューに表示されます
-- ラベルはファイルの場所で記録します（`%APPDATA%\tvpthumb\labels.txt`）。TVPaint で上書き保存しても残りますが、名前の変更や移動をすると外れます
+- ラベルはファイルパスで記録します（`%APPDATA%\tvpthumb\labels.txt`）。TVPaint で上書き保存しても残りますが、名前の変更や移動をすると外れます
 - 枠は中アイコン以上の表示で表示されます。詳細表示・一覧表示には表示されません
 - XYplorer はサムネイルを独自にキャッシュするため、付け外しを反映するには［View］>［Caches］>［Refresh Thumbnails］（Ctrl+Alt+F5）を実行してください
 
@@ -35,9 +35,9 @@ TVPaint 12.1 の .tvpp の中身を、Windows のエクスプローラーと XYp
 [Releases](https://github.com/pikoponpoko/tvpthumb/releases) から zip をダウンロードして展開し、`install.bat` をダブルクリックします。管理者権限は不要で、使っている Windows ユーザーだけにインストールされます。
 
 - アンインストール: コマンドプロンプトで `install.bat /u`。QuickLook のプラグインは、QuickLook を終了してから `%APPDATA%\pooi.moe\QuickLook\QuickLook.Plugin\QuickLook.Plugin.TvppViewer` フォルダーを削除します
-- アップデート: 新しい版の `install.bat` を実行すると、古い版は自動でアンインストールされます
+- アップデート: 新しいバージョンの `install.bat` を実行すると、旧バージョンは自動でアンインストールされます
 - QuickLook のプラグイン: QuickLook を起動した状態で、エクスプローラーで `QuickLook.Plugin.TvppViewer.qlplugin` を選んで Space キーを押し、[Install] をクリックします。QuickLook を再起動すると有効になります（64 ビット版の QuickLook が必要です）
-- ダウンロードした zip で警告が出るときは、展開する前に zip のプロパティで「許可する」にチェックしてください
+- ダウンロードした zip でセキュリティ警告が表示される場合は、展開する前に zip のプロパティで「許可する」にチェックしてください
 - XYplorer では Configuration | Preview | Thumbnails | Show thumbnails for non-images をオンにします
 
 ## 動作環境
@@ -67,7 +67,7 @@ sh pack.sh .    # 配布用の zip（.qlplugin も作ります）
   - `path`・`item`: `IInitializeWithFile`・`IInitializeWithItem` でパスを渡す
   - `auto`: シェルと同じく、使える初期化方法を IInitializeWithStream → IInitializeWithItem → IInitializeWithFile の順に選ぶ
   - `host`: インストール済みのハンドラーをエクスプローラーと同じ prevhost.exe で起動し、`auto` で渡す（DLL の指定は使わず、prevhost.exe が読み込んだ DLL のパスを表示する）
-- `tvpthumb_test_x64.exe probe [秒 [HWND]]` 表示中のプレビューウィンドウ（HWND を指定したときはその窓の中だけ）を探し、表示中のコマ・再生中かどうか・読み込み方・読み込まれている DLL を表示する
+- `tvpthumb_test_x64.exe probe [秒 [HWND]]` 表示中のプレビューウィンドウ（HWND を指定したときはそのウィンドウ内のみ）を探し、表示中のコマ・再生中かどうか・読み込み方・読み込まれている DLL を表示する
 - `tvpthumb_test_x64.exe capi <DLL> <.tvpp> <出力.raw> <幅> <高さ>` QuickLook のプラグインが使う関数で全コマを書き出す
 - `tvpthumb_test_x64.exe cycle <DLL> <.tvpp> [回数]` プレビューの表示と終了を繰り返す
 - `test/check.ps1 -Tvpp <.tvpp> [-Work <フォルダー>] [-Install] [-QuickLook]` 上の確認を配布用の zip でまとめて実行し、結果を `check_log.txt` に書き出す（`-Install` はインストールして prevhost.exe での再生・エクスプローラーのプレビューウィンドウ・サムネイルも、`-QuickLook` は QuickLook のプラグインも確認する）
@@ -82,7 +82,7 @@ sh pack.sh .    # 配布用の zip（.qlplugin も作ります）
 - `.tvpp\ShellEx`、`HKCU\Software\Microsoft\Windows\CurrentVersion\PreviewHandlers`
 - `.tvpp` と `SystemFileAssociations\.tvpp` に `Treatment`=0・`TypeOverlay`=""（影とアプリのアイコンを重ねない）
 
-アンインストールでは、足した値とキーだけを削除します。ラベルの記録（`%APPDATA%\tvpthumb\labels.txt`）は残ります。
+アンインストールでは、追加した値とキーのみを削除します。ラベルの記録（`%APPDATA%\tvpthumb\labels.txt`）は残ります。
 
 ## ライセンス
 
