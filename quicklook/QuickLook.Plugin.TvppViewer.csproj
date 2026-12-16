@@ -12,7 +12,7 @@
         <GenerateDocumentationFile>false</GenerateDocumentationFile>
         <Deterministic>true</Deterministic>
         <DebugType>none</DebugType>
-        <Version>1.2.0</Version>
+        <Version>1.2.1</Version>
         <Product>TVPthumb</Product>
         <Copyright>Copyright (c) 2026 pikoponpoko</Copyright>
     </PropertyGroup>

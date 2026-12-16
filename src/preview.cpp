@@ -83,7 +83,7 @@ IFACEMETHODIMP_(ULONG) PreviewHandler::Release() {
 }
 
 IFACEMETHODIMP PreviewHandler::Initialize(IStream* s, DWORD) {
-    if (stream_) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
+    if (stream_ || !path_.empty()) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
     if (!s) return E_INVALIDARG;
     stream_ = s;
     stream_->AddRef();
@@ -91,21 +91,19 @@ IFACEMETHODIMP PreviewHandler::Initialize(IStream* s, DWORD) {
     return S_OK;
 }
 
-// ファイルの場所で受け取ったときは自分で開く（並べた絵用にストリームも開いておく）
+// ファイルの場所で受け取ったときはパスだけ保持し、ハンドルは開きっぱなしにしない
 IFACEMETHODIMP PreviewHandler::Initialize(LPCWSTR path, DWORD) {
-    if (stream_) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
+    if (stream_ || !path_.empty()) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
     if (!path || !*path) return E_INVALIDARG;
-    IStream* s = nullptr;
-    HRESULT hr = SHCreateStreamOnFileEx(path, STGM_READ | STGM_SHARE_DENY_NONE, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &s);
-    if (FAILED(hr)) return hr;
-    stream_ = s;
+    DWORD attr = GetFileAttributesW(path);
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
     path_ = path;
     diag_ |= DIAG_INIT_FILE;
     return S_OK;
 }
 
 IFACEMETHODIMP PreviewHandler::Initialize(IShellItem* item, DWORD mode) {
-    if (stream_) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
+    if (stream_ || !path_.empty()) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
     if (!item) return E_INVALIDARG;
     PWSTR p = nullptr;
     if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p) {
@@ -169,7 +167,7 @@ IFACEMETHODIMP PreviewHandler::SetRect(const RECT* prc) {
 }
 
 IFACEMETHODIMP PreviewHandler::DoPreview() {
-    if (!stream_ || !parent_) return E_FAIL;
+    if ((!stream_ && path_.empty()) || !parent_) return E_FAIL;
     if (!hwnd_) {
         hwnd_ = CreateWindowExW(0, WND_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, rc_.left, rc_.top, rc_.right - rc_.left,
                                 rc_.bottom - rc_.top, parent_, nullptr, g_inst, this);
@@ -187,7 +185,8 @@ IFACEMETHODIMP PreviewHandler::DoPreview() {
             int w = std::min(2048, (int)(rc_.right - rc_.left) - 2 * MARGIN), h = std::min(2048, (int)(rc_.bottom - rc_.top) - 2 * MARGIN);
             if (w >= 16 && h >= 16) {
                 try {
-                    sheet_ = render_sheet(stream_, w, h, &sw_, &sh_);
+                    sheet_ = !path_.empty() ? render_sheet_file(path_.c_str(), w, h, &sw_, &sh_)
+                                            : (stream_ ? render_sheet(stream_, w, h, &sw_, &sh_) : nullptr);
                 } catch (...) {
                     sheet_ = nullptr;
                 }
@@ -258,7 +257,7 @@ bool PreviewHandler::StartPlayer() {
     std::wstring path = path_;
     bool check = false;
     uint64_t want = 0;
-    if (path.empty()) {
+    if (path.empty() && stream_) {
         STATSTG st = {};
         if (SUCCEEDED(stream_->Stat(&st, STATFLAG_DEFAULT))) {
             diag_ |= DIAG_STAT;
@@ -280,13 +279,16 @@ bool PreviewHandler::StartPlayer() {
             if (!check || fs->size() == want) {
                 diag_ |= DIAG_FILE_SIZE;
                 p = make(std::move(fs));
-                if (p) kind_ = 1;
+                if (p) {
+                    kind_ = 1;
+                    if (stream_) { stream_->Release(); stream_ = nullptr; }   // 自分で開けた場合はシェルのストリームを解放する
+                }
                 else diag_ |= DIAG_FILE_PLAYER;
             }
         }
     }
     // 2. ほかのスレッドへ渡せる IStream（プロキシ・Free-Threaded）は読む専用のスレッドで
-    if (!p) {
+    if (!p && stream_) {
         int how = 0;
         bool ok = ComStreamSource::usable(stream_, &how);
         if (how & ComStreamSource::USE_PROXY) diag_ |= DIAG_PROXY;
@@ -304,7 +306,7 @@ bool PreviewHandler::StartPlayer() {
     }
     // 3. それ以外は窓のスレッドで読む（ほかのスレッドは読みを頼んで待つ）
     PumpSource* pump = nullptr;
-    if (!p) {
+    if (!p && stream_) {
         std::unique_ptr<PumpSource> ps(new PumpSource(stream_, hwnd_, WM_TVPTHUMB_READ));
         if (ps->init()) {
             diag_ |= DIAG_PUMP;
