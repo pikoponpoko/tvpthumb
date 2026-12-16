@@ -17,6 +17,7 @@ extern LONG g_refs;
 
 // 並べた絵（dll.cpp）。再生できないファイルのときに出す
 HBITMAP render_sheet(IStream* stream, int maxw, int maxh, int* ow, int* oh);
+HBITMAP render_sheet_file(const wchar_t* path, int maxw, int maxh, int* ow, int* oh);
 
 // 動作確認用: プレビューの窓に送ると、出しているコマを返す。再生中は 0x40000000 を足し、
 // 読み方を (1 = ファイルを直接、2 = IStream を読む専用のスレッドで、3 = IStream を窓のスレッドで) << 28 で足す。再生していなければ -1

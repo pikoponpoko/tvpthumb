@@ -1,0 +1,31 @@
+name: Build TVPthumb
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install MinGW-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix libz-mingw-w64-dev
+      - name: Build DLLs, test exe, and QuickLook plugin
+        run: |
+          sh build.sh dist
+          sh pack.sh .
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tvpthumb-build
+          path: |
+            tvpthumb-*.zip
+            dist/tvpthumb_test_x64.exe

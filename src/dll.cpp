@@ -17,6 +17,7 @@
 #include "label.h"
 #include "preview.h"
 #include "tvpp.h"
+#include "winsrc.h"
 
 // {9C5606CB-DAF2-4D14-BD87-2A3E2889D9CD}
 static const CLSID CLSID_TvppThumb = {0x9c5606cb, 0xdaf2, 0x4d14, {0xbd, 0x87, 0x2a, 0x3e, 0x28, 0x89, 0xd9, 0xcd}};
@@ -116,8 +117,7 @@ static void draw_labels(HBITMAP bmp, uint8_t* bits, int width, const tvpp::Layou
 }
 
 // maxw×maxh に収まる 32 ビット（premultiplied、すき間は透明）の絵。読めないときは nullptr
-HBITMAP render_sheet(IStream* stream, int maxw, int maxh, int* ow, int* oh) {
-    StreamSource src(stream);
+static HBITMAP render_sheet_source(tvpp::Source& src, int maxw, int maxh, int* ow, int* oh) {
     tvpp::Project p;
     std::string err;
     if (!tvpp::parse(src, p, &err)) return nullptr;
@@ -154,13 +154,23 @@ HBITMAP render_sheet(IStream* stream, int maxw, int maxh, int* ow, int* oh) {
     return bmp;
 }
 
+HBITMAP render_sheet(IStream* stream, int maxw, int maxh, int* ow, int* oh) {
+    StreamSource src(stream);
+    return render_sheet_source(src, maxw, maxh, ow, oh);
+}
+
+HBITMAP render_sheet_file(const wchar_t* path, int maxw, int maxh, int* ow, int* oh) {
+    FileSource src;
+    if (!path || !src.open(path)) return nullptr;
+    return render_sheet_source(src, maxw, maxh, ow, oh);
+}
+
 // ---------------------------------------------------------------- サムネイル
 // ラベルをファイルの場所で引くので、ストリームではなくファイル（パス）で受け取る（CLSID に DisableProcessIsolation=1）
 class ThumbProvider final : public IThumbnailProvider, public IInitializeWithItem, public IInitializeWithFile {
 public:
     ThumbProvider() { InterlockedIncrement(&g_refs); }
     ~ThumbProvider() {
-        if (stream_) stream_->Release();
         InterlockedDecrement(&g_refs);
     }
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) {
@@ -180,10 +190,10 @@ public:
         return r;
     }
     IFACEMETHODIMP Initialize(LPCWSTR path, DWORD) {
-        if (stream_) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
+        if (!path_.empty()) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
         if (!path || !*path) return E_INVALIDARG;
-        HRESULT hr = SHCreateStreamOnFileEx(path, STGM_READ | STGM_SHARE_DENY_NONE, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &stream_);
-        if (FAILED(hr)) return hr;
+        DWORD attr = GetFileAttributesW(path);
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
         path_ = path;
         return S_OK;
     }
@@ -200,11 +210,11 @@ public:
         if (!phbmp || !alpha) return E_POINTER;
         *phbmp = nullptr;
         *alpha = WTSAT_UNKNOWN;
-        if (!stream_) return E_UNEXPECTED;
+        if (path_.empty()) return E_UNEXPECTED;
         try {
             int maxdim = std::max(16, std::min((int)cx, 1280));
             int id = label::get(path_), t = id ? label::frame_width(maxdim) : 0;   // 枠はカット名の札に重ねず外側に足す
-            HBITMAP bmp = render_sheet(stream_, maxdim - 2 * t, maxdim - 2 * t, nullptr, nullptr);
+            HBITMAP bmp = render_sheet_file(path_.c_str(), maxdim - 2 * t, maxdim - 2 * t, nullptr, nullptr);
             if (!bmp) return E_FAIL;
             if (id) bmp = label::add_frame(bmp, id, t);
             *phbmp = bmp;
@@ -217,7 +227,6 @@ public:
 
 private:
     LONG ref_ = 1;
-    IStream* stream_ = nullptr;
     std::wstring path_;
 };
 

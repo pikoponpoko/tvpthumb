@@ -14,34 +14,85 @@
 #include <string>
 #include <thread>
 
+#include <cstring>
 #include "tvpp.h"
 
-// ファイルを位置指定で読む（ReadFile + OVERLAPPED の位置。スレッドから同時に読める）
+// ファイルを保持し続けず読む（64 MB 以下はメモリへ一括読込、それ以上は都度開いて即閉じる）。
+// ハンドルを開きっぱなしにしないため、プレビュー中でも TVPaint の上書き保存（リネーム置換）を妨げない。
 struct FileSource : tvpp::Source {
-    HANDLE h = INVALID_HANDLE_VALUE;
-    uint64_t sz = 0;
-    ~FileSource() {
-        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    }
-    // TVPaint が開いている・保存中の .tvpp も読めるように、書き込み・削除も許して開く
+    static constexpr uint64_t MEM_LIMIT = 64ull << 20;
+    std::wstring path_;
+    uint64_t sz_ = 0;
+    FILETIME mtime_ = {};
+    std::vector<uint8_t> mem_;
+    bool in_mem_ = false;
+
+    struct HandleGuard {
+        HANDLE h = INVALID_HANDLE_VALUE;
+        ~HandleGuard() {
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        }
+    };
+
     bool open(const wchar_t* path) {
-        h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return false;
+        path_.clear();
+        sz_ = 0;
+        mtime_ = {};
+        mem_.clear();
+        in_mem_ = false;
+        if (!path || !*path) return false;
+
+        HandleGuard g{CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
+        if (g.h == INVALID_HANDLE_VALUE) return false;
         LARGE_INTEGER li;
-        if (!GetFileSizeEx(h, &li)) return false;
-        sz = (uint64_t)li.QuadPart;
+        if (!GetFileSizeEx(g.h, &li) || li.QuadPart < 0) return false;
+        sz_ = (uint64_t)li.QuadPart;
+        if (!GetFileTime(g.h, nullptr, nullptr, &mtime_)) mtime_ = {};
+
+        if (sz_ <= MEM_LIMIT) {
+            mem_.resize((size_t)sz_);
+            size_t pos = 0;
+            while (pos < mem_.size()) {
+                DWORD want = (DWORD)std::min<size_t>(mem_.size() - pos, 1u << 26), got = 0;
+                if (!ReadFile(g.h, mem_.data() + pos, want, &got, nullptr) || got == 0) {
+                    mem_.clear();
+                    return false;
+                }
+                pos += got;
+            }
+            in_mem_ = true;
+            return true;
+        }
+        path_ = path;
         return true;
     }
-    uint64_t size() override { return sz; }
+
+    uint64_t size() override { return sz_; }
+
     bool read(uint64_t off, void* buf, size_t n) override {
+        if (off > sz_ || n > sz_ - off) return false;
+        if (n == 0) return true;
+        if (in_mem_) {
+            memcpy(buf, mem_.data() + off, n);
+            return true;
+        }
+        HandleGuard g{CreateFileW(path_.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr)};
+        if (g.h == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER li;
+        FILETIME ft = {};
+        if (!GetFileSizeEx(g.h, &li) || (uint64_t)li.QuadPart != sz_) return false;
+        if (GetFileTime(g.h, nullptr, nullptr, &ft) && (ft.dwLowDateTime != mtime_.dwLowDateTime || ft.dwHighDateTime != mtime_.dwHighDateTime))
+            return false;
+
         uint8_t* p = (uint8_t*)buf;
         while (n) {
             OVERLAPPED ov = {};
             ov.Offset = (DWORD)off;
             ov.OffsetHigh = (DWORD)(off >> 32);
             DWORD want = (DWORD)std::min<size_t>(n, 1u << 30), got = 0;
-            if (!ReadFile(h, p, want, &got, &ov) || got == 0) return false;
+            if (!ReadFile(g.h, p, want, &got, &ov) || got == 0) return false;
             p += got;
             off += got;
             n -= got;
