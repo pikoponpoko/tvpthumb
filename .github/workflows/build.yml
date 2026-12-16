@@ -11,10 +11,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install MinGW-w64 and .NET SDK 8
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install MinGW-w64
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix libz-mingw-w64-dev dotnet-sdk-8.0
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix libz-mingw-w64-dev
       - name: Build DLLs, test exe, and QuickLook plugin
         run: |
           sh build.sh dist
